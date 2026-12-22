@@ -1,0 +1,257 @@
+export const DEFAULT_RISKY_WORDS = [
+  'only',
+  'never',
+  'forever',
+  'first',
+  'last',
+  'zero',
+  'impossible',
+  'banned',
+  'outlawed',
+  'record',
+  'fastest',
+  'guaranteed',
+  'proven',
+  'always',
+  '100%',
+  'الوحيد',
+  'الوحيدة',
+  'أول',
+  'أسرع',
+  'أبداً',
+  'مستحيل',
+  'مضمون'
+];
+
+// Soft hyphen, Arabic letter mark, zero-width characters, bidi marks and BOM. They are
+// invisible on the page, so a quote copied from it usually does not carry them.
+const INVISIBLE_RX = /[\u00AD\u061C\u200B-\u200F\u2060\uFEFF]/g;
+
+// Citation markers such as [12], [12, 13], [a], [note 3], [citation needed]. The digit class
+// also takes Arabic-Indic digits, because Arabic pages often number markers that way.
+const CITATION_MARKER_RX =
+  /\[(?:[0-9\u0660-\u0669\u06F0-\u06F9]+(?:\s*[,\u2013-]\s*[0-9\u0660-\u0669\u06F0-\u06F9]+)*|[a-z]|(?:note|nb)\s*\d+|[a-z][a-z ]{0,30} needed|بحاجة لمصدر)\]/gu;
+
+const ARABIC_MARKS_RX = /[\u0640\u064B-\u065F\u0670]/g;
+const ARABIC_ALEF_RX = /[\u0622\u0623\u0625\u0671]/g;
+const ARABIC_NUMERAL_RX = /[\u0660-\u0669\u06F0-\u06F9\u066A-\u066C]/g;
+const TOKEN_SPLIT_RX = /[^\p{L}\p{N}]+/u;
+
+/** Maps Arabic-Indic and Extended Arabic-Indic digits to 0-9, and the Arabic percent, decimal and thousands signs to % . , */
+function mapArabicNumerals(text: string): string {
+  return text.replace(ARABIC_NUMERAL_RX, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x06f0) return String(code - 0x06f0);
+    if (code <= 0x0669) return String(code - 0x0660);
+    if (code === 0x066a) return '%';
+    return code === 0x066b ? '.' : ',';
+  });
+}
+
+function foldArabic(text: string): string {
+  return mapArabicNumerals(
+    text
+      .replace(ARABIC_MARKS_RX, '')
+      .replace(ARABIC_ALEF_RX, '\u0627')
+      .replace(/\u0649/g, '\u064A')
+      .replace(/\u0629/g, '\u0647')
+  );
+}
+
+/**
+ * The form used for matching a quote against a page: NFKC, lowercase, citation markers
+ * removed, Arabic folded, then the letter and number tokens joined by single spaces.
+ */
+export function normalizeForMatch(text: string): string {
+  const prepared = String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(INVISIBLE_RX, '')
+    .replace(CITATION_MARKER_RX, ' ');
+  return foldArabic(prepared)
+    .split(TOKEN_SPLIT_RX)
+    .filter((token) => token.length > 0)
+    .join(' ');
+}
+
+/**
+ * True when the normalized quote appears in the normalized page as whole tokens.
+ * Both arguments must already be outputs of normalizeForMatch.
+ */
+export function containsQuote(normalizedPage: string, normalizedQuote: string): boolean {
+  if (!normalizedQuote) return false;
+  return ` ${normalizedPage} `.includes(` ${normalizedQuote} `);
+}
+
+export function normalizeSpaces(input: string): string {
+  return String(input || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const COMMENT_RX = /<!--[\s\S]*?-->/g;
+const DROPPED_ELEMENT_RX = /<(script|style|noscript|template|svg)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1\s*>)/gi;
+const HEAD_RX = /<head\b[^>]*>[\s\S]*?<\/head\s*>/gi;
+const REFERENCE_SUP_RX =
+  /<sup\b[^>]*\bclass\s*=\s*["']?(?:[^"'>]*\s)?reference(?=[\s"'>])[^>]*>[\s\S]*?<\/sup\s*>/gi;
+const BLOCK_TAG_RX =
+  /<\/?(?:address|article|aside|blockquote|br|caption|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
+const TAG_RX = /<[a-zA-Z!?/][^>]*>/g;
+const ENTITY_RX = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g;
+
+const NAMED_ENTITIES = new Map<string, string>([
+  ['nbsp', ' '],
+  ['amp', '&'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['ndash', '\u2013'],
+  ['mdash', '\u2014'],
+  ['minus', '\u2212'],
+  ['hellip', '\u2026'],
+  ['lsquo', '\u2018'],
+  ['rsquo', '\u2019'],
+  ['ldquo', '\u201C'],
+  ['rdquo', '\u201D'],
+  ['laquo', '\u00AB'],
+  ['raquo', '\u00BB'],
+  ['thinsp', '\u2009'],
+  ['ensp', '\u2002'],
+  ['emsp', '\u2003'],
+  ['shy', '\u00AD'],
+  ['zwnj', '\u200C'],
+  ['zwj', '\u200D'],
+  ['lrm', '\u200E'],
+  ['rlm', '\u200F'],
+  ['copy', '\u00A9'],
+  ['reg', '\u00AE'],
+  ['deg', '\u00B0'],
+  ['middot', '\u00B7'],
+  ['bull', '\u2022'],
+  ['times', '\u00D7'],
+  ['sect', '\u00A7'],
+  ['euro', '\u20AC'],
+  ['pound', '\u00A3']
+]);
+
+function decodeEntity(
+  match: string,
+  decimal: string | undefined,
+  hex: string | undefined,
+  name: string | undefined
+): string {
+  if (name !== undefined) {
+    return NAMED_ENTITIES.get(name) ?? NAMED_ENTITIES.get(name.toLowerCase()) ?? match;
+  }
+  const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(hex ?? '', 16);
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return '\uFFFD';
+  }
+  return String.fromCodePoint(code);
+}
+
+/**
+ * Readable text of an HTML page. Drops the head, comments, scripts, styles, templates, SVG
+ * and Wikipedia citation markers, turns block elements into line breaks and decodes entities.
+ */
+export function htmlToPlainText(html: string): string {
+  return (
+    String(html || '')
+      .replace(COMMENT_RX, ' ')
+      .replace(DROPPED_ELEMENT_RX, ' ')
+      .replace(HEAD_RX, ' ')
+      .replace(REFERENCE_SUP_RX, '')
+      .replace(BLOCK_TAG_RX, '\n')
+      .replace(TAG_RX, '')
+      // Entities are decoded in one pass after the tags are gone, so "&amp;lt;" stays "&lt;"
+      // and a decoded "<" is never read as markup.
+      .replace(ENTITY_RX, decodeEntity)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[^\S\n]+/g, ' ')
+      .replace(/ ?\n\s*/g, '\n')
+      .trim()
+  );
+}
+
+export function extractDomain(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function extractNumbers(text: string): string[] {
+  const cleaned = mapArabicNumerals(String(text || '')).replace(/(\d),(?=\d{3}\b)/g, '$1');
+  const matches = cleaned.match(/(?<![a-zA-Z0-9.])\d+(?:\.\d+)?%?(?![a-zA-Z0-9])/g) ?? [];
+  return [...new Set(matches)];
+}
+
+export function extractRiskyWords(text: string, riskyWords: string[] = DEFAULT_RISKY_WORDS): string[] {
+  const lower = String(text || '').toLowerCase();
+  const hits: string[] = [];
+  for (const w of riskyWords) {
+    const escaped = w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isAscii = /^[a-z0-9%\s]+$/i.test(w);
+    const rx = isAscii
+      ? new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, 'i')
+      : new RegExp(escaped, 'u');
+    if (rx.test(lower)) {
+      hits.push(w);
+    }
+  }
+  return hits;
+}
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'was', 'were', 'are', 'has', 'have',
+  'had', 'not', 'but', 'into', 'over', 'after', 'before', 'about', 'their', 'they', 'its'
+]);
+
+function snippetTokens(text: string): string[] {
+  return normalizeForMatch(text)
+    .split(' ')
+    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+}
+
+/**
+ * When a quote is not on a page word for word, returns the page sentence that shares the
+ * most words with it, so a reviewer can see what the page says instead.
+ */
+export function findClosestSnippet(pagePlainText: string, quote: string): string | undefined {
+  const quoteTokens = new Set(snippetTokens(quote));
+  if (quoteTokens.size === 0) return undefined;
+
+  const sentences = String(pagePlainText || '')
+    .split(/(?<=[.!?؟\n])\s+/)
+    .map((s) => normalizeSpaces(s))
+    .filter((s) => s.length >= 20 && s.length <= 500);
+
+  let bestScore = 0;
+  let bestOverlap = 0;
+  let bestSentence: string | undefined;
+
+  for (const sentence of sentences) {
+    const words = snippetTokens(sentence);
+    if (words.length === 0) continue;
+
+    let overlap = 0;
+    const seen = new Set<string>();
+    for (const w of words) {
+      if (quoteTokens.has(w) && !seen.has(w)) {
+        overlap += 1;
+        seen.add(w);
+      }
+    }
+    const score = overlap / Math.max(quoteTokens.size, 1);
+    if (score > bestScore || (score === bestScore && overlap > bestOverlap)) {
+      bestScore = score;
+      bestOverlap = overlap;
+      bestSentence = sentence;
+    }
+  }
+
+  return bestOverlap >= 1 && bestScore >= 0.12 ? bestSentence?.slice(0, 260) : undefined;
+}

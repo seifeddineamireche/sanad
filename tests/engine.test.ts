@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { describe, it } from 'node:test';
+import { formatReportMarkdown, verifyOutput } from '../src/engine.js';
+import { normalizeForMatch } from '../src/normalize.js';
+import type { ClaimInput, VerificationPolicy, VerifyOptions } from '../src/types.js';
+import { fixture, html, mockFetch, privateLookup, testOptions, type MockRoutes } from './helpers.js';
+
+const PAGE = 'https://news.example.org/bridge';
+const ENGLISH = fixture('wikipedia-en.html');
+const ARABIC = fixture('article-ar.html');
+
+const GOOD_QUOTE = 'The Aurora Bridge is a steel cantilever bridge';
+
+function claim(quote: string, extra: Partial<ClaimInput> = {}): ClaimInput {
+  return { claim: `Source says: ${quote}`, sourceUrl: PAGE, quote, ...extra };
+}
+
+async function run(
+  claims: ClaimInput[],
+  routes: MockRoutes = { [PAGE]: html(ENGLISH) },
+  options: VerifyOptions = {},
+  policy?: Partial<VerificationPolicy>
+) {
+  const mock = mockFetch(routes);
+  const report = await verifyOutput({ claims, policy }, testOptions(mock.fetchImpl, options));
+  return { report, mock };
+}
+
+describe('verdicts', () => {
+  it('VERIFIED when the quote is on the page', async () => {
+    const { report } = await run([claim(GOOD_QUOTE)]);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+    assert.equal(report.claims[0]?.method, 'html_page');
+    assert.equal(report.decision, 'PASS');
+    assert.equal(report.passed, true);
+  });
+
+  it('matches across a removed citation marker and ignores punctuation and case', async () => {
+    const { report } = await run([claim('the aurora bridge is a STEEL cantilever bridge it carries traffic over the ship canal')]);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('matches text from an infobox table', async () => {
+    const { report } = await run([claim('Total length 1,149 metres')]);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('does not match script text or comments', async () => {
+    const { report } = await run([claim('Hidden script sentence for the test')]);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+
+  it('REJECTED_QUOTE_NOT_FOUND when the quote is only part of a longer word', async () => {
+    const { report } = await run([claim('is listed as a concat')]);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    const inCategory = await run([claim('Its cat is listed as a concatenation')]);
+    assert.equal(inCategory.report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+
+  it('REJECTED_QUOTE_NOT_FOUND carries the closest snippet from the page', async () => {
+    const { report } = await run([claim('The bridge was designed by Ada Quill and opened in 1932')]);
+    const result = report.claims[0]!;
+    assert.equal(result.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    assert.ok(result.closestSnippet?.includes('Harlan Voss'));
+    assert.equal(report.decision, 'BLOCK');
+    assert.equal(report.passed, false);
+  });
+
+  it('REJECTED_NO_SOURCE in strict mode when there is no URL', async () => {
+    const { report, mock } = await run([{ claim: 'Revenue doubled to 40 million last year' }]);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_NO_SOURCE');
+    assert.equal(report.decision, 'BLOCK');
+    assert.equal(mock.calls.length, 0);
+  });
+
+  it('UNSUPPORTED_CLAIM with a warning when there is no URL in lenient mode', async () => {
+    const { report } = await run([{ claim: 'Revenue doubled to 40 million last year' }], undefined, {}, { strictMode: false });
+    assert.equal(report.claims[0]?.verdict, 'UNSUPPORTED_CLAIM');
+    assert.equal(report.decision, 'WARN');
+    assert.equal(report.passed, true);
+    assert.ok(report.warningCount >= 1);
+  });
+
+  it('REJECTED_POLICY_VIOLATION for a blocked domain, without fetching', async () => {
+    const { report, mock } = await run([claim(GOOD_QUOTE)], undefined, {}, { blockedDomains: ['example.org'] });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_POLICY_VIOLATION');
+    assert.equal(report.decision, 'BLOCK');
+    assert.equal(mock.calls.length, 0);
+  });
+
+  it('REJECTED_POLICY_VIOLATION for a banned phrase', async () => {
+    const { report } = await run(
+      [claim(GOOD_QUOTE)],
+      undefined,
+      {},
+      { bannedPhrases: [{ phrase: 'steel cantilever', reason: 'test ban' }] }
+    );
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_POLICY_VIOLATION');
+    assert.ok(report.policyFindings.some((f) => f.severity === 'error'));
+  });
+
+  for (const url of ['http://127.0.0.1/admin', 'http://user:pw@news.example.org/bridge', 'ftp://news.example.org/x', 'http://localhost/x']) {
+    it(`REJECTED_UNREACHABLE_SOURCE for unsafe URL ${url}`, async () => {
+      const { report, mock } = await run([claim(GOOD_QUOTE, { sourceUrl: url })]);
+      assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+      assert.equal(mock.calls.length, 0);
+    });
+  }
+
+  it('REJECTED_UNREACHABLE_SOURCE when DNS returns a private address', async () => {
+    const { report, mock } = await run([claim(GOOD_QUOTE)], undefined, { lookup: privateLookup });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+    assert.equal(mock.calls.length, 0);
+  });
+
+  it('REJECTED_UNREACHABLE_SOURCE with the error message on HTTP 404', async () => {
+    const { report } = await run([claim(GOOD_QUOTE)], { [PAGE]: { status: 404, body: 'gone' } });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+    assert.match(report.claims[0]!.reason, /HTTP 404/);
+  });
+
+  it('REJECTED_UNREACHABLE_SOURCE on a network error after retries', async () => {
+    const { report, mock } = await run([claim(GOOD_QUOTE)], { [PAGE]: { error: new TypeError('fetch failed') } });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+    assert.equal(mock.calls.length, 2);
+  });
+
+  it('REJECTED_UNREACHABLE_SOURCE for an unsupported content type', async () => {
+    const { report } = await run([claim(GOOD_QUOTE)], {
+      [PAGE]: { body: new Uint8Array([1, 2, 3]), headers: { 'content-type': 'application/pdf' } }
+    });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+    assert.match(report.claims[0]!.reason, /unsupported content type/);
+  });
+
+  it('REJECTED_QUOTE_NOT_FOUND for a needle shorter than minQuoteLength, without fetching', async () => {
+    const { report, mock } = await run([claim('too short')]);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    assert.equal(mock.calls.length, 0);
+  });
+
+  it('counts normalized characters without spaces against minQuoteLength', async () => {
+    const quote = 'a steel cantilever';
+    const lenient = await run([claim(quote)], undefined, {}, { minQuoteLength: 15 });
+    assert.equal(lenient.report.claims[0]?.verdict, 'VERIFIED');
+    const strict = await run([claim(quote)], undefined, {}, { minQuoteLength: 40 });
+    assert.equal(strict.report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    assert.equal(strict.mock.calls.length, 0);
+  });
+});
+
+describe('claims without a quote', () => {
+  const text = 'The Aurora Bridge is a steel cantilever bridge';
+
+  it('VERIFIED when the claim text itself is on the page', async () => {
+    const { report } = await run([{ claim: text, sourceUrl: PAGE }]);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('REJECTED_QUOTE_NOT_FOUND in strict mode when the claim text is not on the page', async () => {
+    const { report } = await run([{ claim: 'The Aurora Bridge was painted bright green in 1990', sourceUrl: PAGE }]);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+
+  it('UNSUPPORTED_CLAIM in lenient mode, with a reason about the missing direct quote', async () => {
+    const { report } = await run(
+      [{ claim: 'The Aurora Bridge was painted bright green in 1990', sourceUrl: PAGE }],
+      undefined,
+      {},
+      { strictMode: false }
+    );
+    assert.equal(report.claims[0]?.verdict, 'UNSUPPORTED_CLAIM');
+    assert.match(report.claims[0]!.reason, /direct quote/i);
+    assert.equal(report.decision, 'WARN');
+  });
+});
+
+describe('Arabic matching', () => {
+  const routes: MockRoutes = { [PAGE]: html(ARABIC) };
+
+  it('verifies a plain quote against a diacritized, tatweel and Indic-digit page', async () => {
+    const { report } = await run([claim('\u0627\u0633\u0633\u062A \u0627\u0644\u0645\u0643\u062A\u0628\u0629 \u0627\u0644\u0648\u0637\u0646\u064A\u0629 \u0641\u064A \u0645\u062F\u064A\u0646\u0629 \u0627\u0644\u0627\u0633\u0643\u0646\u062F\u0631\u064A\u0629 \u0633\u0646\u0629 1952')], routes);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('folds alef maqsura and hamza forms', async () => {
+    const { report } = await run([claim('\u0627\u0644\u0645\u0647\u0646\u062F\u0633 \u0645\u0635\u0637\u0641\u064A \u062D\u0633\u0646 \u0648\u0627\u0641\u062A\u062A\u062D\u062A \u0644\u0644\u062C\u0645\u0647\u0648\u0631')], routes);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('rejects a quote with a different number', async () => {
+    const { report } = await run([claim('\u0627\u0644\u0645\u0643\u062A\u0628\u0629 \u0627\u0644\u0648\u0637\u0646\u064A\u0629 \u0641\u064A \u0645\u062F\u064A\u0646\u0629 \u0627\u0644\u0627\u0633\u0643\u0646\u062F\u0631\u064A\u0629 \u0633\u0646\u0629 1953')], routes);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+});
+
+describe('Wikipedia pages', () => {
+  const wikiUrl = 'https://en.wikipedia.org/wiki/Aurora_Bridge';
+  const wikiRoutes: MockRoutes = {
+    'en.wikipedia.org/w/api.php': {
+      body: JSON.stringify({
+        query: { pages: { '1': { title: 'Aurora Bridge', extract: 'The Aurora Bridge is a steel cantilever bridge. It carries traffic over the ship canal.' } } }
+      })
+    },
+    '/wiki/Aurora_Bridge': html(ENGLISH)
+  };
+
+  it('verifies from the API extract with method wikipedia_api', async () => {
+    const { report } = await run([claim(GOOD_QUOTE, { sourceUrl: wikiUrl })], wikiRoutes);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+    assert.equal(report.claims[0]?.method, 'wikipedia_api');
+  });
+
+  it('falls back to the page HTML for infobox text', async () => {
+    const { report } = await run([claim('Total length 1,149 metres', { sourceUrl: wikiUrl })], wikiRoutes);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+    assert.equal(report.claims[0]?.method, 'html_fallback');
+  });
+
+  it('REJECTED_UNREACHABLE_SOURCE for a missing page', async () => {
+    const routes: MockRoutes = {
+      'en.wikipedia.org/w/api.php': { body: JSON.stringify({ query: { pages: { '-1': { title: 'Nope', missing: '' } } } }) }
+    };
+    const { report } = await run([claim(GOOD_QUOTE, { sourceUrl: 'https://en.wikipedia.org/wiki/Nope' })], routes);
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+    assert.match(report.claims[0]!.reason, /does not exist|missing|not found/i);
+  });
+});
+
+describe('caching', () => {
+  it('fetches a page once per run when several claims cite it', async () => {
+    const { report, mock } = await run([claim(GOOD_QUOTE), claim('Total length 1,149 metres'), claim('opened to traffic in 1932')]);
+    assert.equal(report.verifiedClaims, 3);
+    assert.equal(mock.calls.length, 1);
+  });
+
+  it('stores verified claims under sha256(url + newline + normalized needle) and reuses them', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    await run([claim(GOOD_QUOTE)], undefined, { cache });
+    const key = crypto.createHash('sha256').update(`${PAGE}\n${normalizeForMatch(GOOD_QUOTE)}`).digest('hex');
+    assert.ok(cache.has(key), 'cache should hold the sha256 key');
+    assert.equal(cache.get(key)?.url, PAGE);
+
+    const second = await run([claim(GOOD_QUOTE)], { [PAGE]: { status: 500 } }, { cache });
+    assert.equal(second.report.claims[0]?.verdict, 'VERIFIED');
+    assert.equal(second.report.claims[0]?.method, 'cache');
+    assert.equal(second.mock.calls.length, 0);
+  });
+
+  it('does not use the cache when useCache is false', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    await run([claim(GOOD_QUOTE)], undefined, { cache });
+    const second = await run([claim(GOOD_QUOTE)], { [PAGE]: { status: 404 } }, { cache, useCache: false });
+    assert.equal(second.report.claims[0]?.verdict, 'REJECTED_UNREACHABLE_SOURCE');
+  });
+
+  it('never caches a rejected claim', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    await run([claim('The bridge was designed by Ada Quill and opened in 1932')], undefined, { cache });
+    assert.equal(cache.size, 0);
+  });
+});
+
+describe('decision and score', () => {
+  it('PASS with score 100 for no input', async () => {
+    const report = await verifyOutput({ claims: [] }, testOptions(mockFetch({}).fetchImpl));
+    assert.equal(report.decision, 'PASS');
+    assert.equal(report.score, 100);
+    assert.equal(report.totalClaims, 0);
+  });
+
+  it('WARN when text was given but no claims were found', async () => {
+    const report = await verifyOutput({ text: 'Nothing to see here.' }, testOptions(mockFetch({}).fetchImpl));
+    assert.equal(report.totalClaims, 0);
+    assert.equal(report.decision, 'WARN');
+    assert.equal(report.passed, true);
+    assert.equal(report.score, 100);
+  });
+
+  it('WARN for an unsupported claim next to a verified one', async () => {
+    const mock = mockFetch({ [PAGE]: html(ENGLISH) });
+    const report = await verifyOutput(
+      {
+        claims: [claim(GOOD_QUOTE), { claim: 'Only one such bridge exists' }],
+        policy: { strictMode: false }
+      },
+      testOptions(mock.fetchImpl)
+    );
+    assert.equal(report.decision, 'WARN');
+    assert.ok(report.warningCount >= 1);
+  });
+
+  it('BLOCK on a policy error even when no claim was rejected', async () => {
+    const report = await verifyOutput(
+      { text: 'This text mentions forbidden wording.', policy: { bannedPhrases: [{ phrase: 'forbidden wording', reason: 'test' }] } },
+      testOptions(mockFetch({}).fetchImpl)
+    );
+    assert.equal(report.decision, 'BLOCK');
+    assert.equal(report.passed, false);
+  });
+
+  it('score is the rounded percentage of verified claims', async () => {
+    const wrong1 = 'The bridge was designed by Ada Quill and opened in 1932';
+    const wrong2 = 'The Aurora Bridge was painted bright green in 1990';
+    const oneOfThree = await run([claim(GOOD_QUOTE), claim(wrong1), claim(wrong2)]);
+    assert.equal(oneOfThree.report.score, 33);
+    assert.equal(oneOfThree.report.verifiedClaims, 1);
+    assert.equal(oneOfThree.report.rejectedClaims, 2);
+    const twoOfThree = await run([claim(GOOD_QUOTE), claim('Total length 1,149 metres'), claim(wrong1)]);
+    assert.equal(twoOfThree.report.score, 67);
+    const oneOfTwo = await run([claim(GOOD_QUOTE), claim(wrong1)]);
+    assert.equal(oneOfTwo.report.score, 50);
+  });
+
+  it('applies no penalty for a policy error on the surrounding text', async () => {
+    const mock = mockFetch({ [PAGE]: html(ENGLISH) });
+    const report = await verifyOutput(
+      {
+        text: 'This text mentions forbidden wording.',
+        claims: [claim(GOOD_QUOTE)],
+        policy: { bannedPhrases: [{ phrase: 'forbidden wording', reason: 'test' }] }
+      },
+      testOptions(mock.fetchImpl)
+    );
+    assert.equal(report.decision, 'BLOCK');
+    assert.equal(report.verifiedClaims, 1);
+    assert.equal(report.score, 100);
+  });
+
+  it('has no trustScore field any more', async () => {
+    const { report } = await run([claim(GOOD_QUOTE)]);
+    assert.equal('trustScore' in report, false);
+  });
+});
+
+describe('verifying text', () => {
+  it('parses Markdown text, finds the quote and verifies it', async () => {
+    const mock = mockFetch({ [PAGE]: html(ENGLISH) });
+    const text = `The bridge is described as "a steel cantilever bridge" in [the article](${PAGE}).`;
+    const report = await verifyOutput({ text }, testOptions(mock.fetchImpl));
+    assert.equal(report.totalClaims, 1);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+    assert.equal(report.decision, 'PASS');
+  });
+
+  it('checks each quoted span of a segment on its own', async () => {
+    const mock = mockFetch({ [PAGE]: html(ENGLISH) });
+    const text = `It says "a steel cantilever bridge" and "painted bright green in 1990" at [the article](${PAGE}).`;
+    const report = await verifyOutput({ text }, testOptions(mock.fetchImpl));
+    assert.equal(report.totalClaims, 2);
+    assert.deepEqual(report.claims.map((c) => c.verdict), ['VERIFIED', 'REJECTED_QUOTE_NOT_FOUND']);
+    assert.equal(mock.calls.length, 1);
+  });
+});
+
+describe('formatReportMarkdown', () => {
+  it('prints the heading, the summary line, claim bullets and policy findings without emoji', async () => {
+    const mock = mockFetch({ [PAGE]: html(ENGLISH) });
+    const report = await verifyOutput(
+      {
+        text: 'An unlikely phrase appears in the surrounding text.',
+        claims: [claim(GOOD_QUOTE), claim('The bridge was designed by Ada Quill and opened in 1932')],
+        policy: { bannedPhrases: [{ phrase: 'unlikely phrase', reason: 'x' }] }
+      },
+      testOptions(mock.fetchImpl)
+    );
+    const md = formatReportMarkdown(report);
+    assert.ok(md.includes('## sanad: BLOCK'));
+    assert.ok(md.includes('Verified 1 of 2 claims (score 50/100).'));
+    assert.ok(md.includes('VERIFIED'));
+    assert.ok(md.includes('REJECTED_QUOTE_NOT_FOUND'));
+    assert.ok(md.includes(PAGE));
+    assert.ok(md.includes(report.claims[1]!.reason));
+    assert.ok(md.includes('Harlan Voss'));
+    assert.ok(md.includes('unlikely phrase'));
+    assert.ok(!/\p{Extended_Pictographic}/u.test(md));
+  });
+
+  it('prints PASS and WARN headings', async () => {
+    const pass = await verifyOutput({ claims: [] }, testOptions(mockFetch({}).fetchImpl));
+    assert.ok(formatReportMarkdown(pass).includes('## sanad: PASS'));
+    const warn = await verifyOutput({ text: 'Nothing to see here.' }, testOptions(mockFetch({}).fetchImpl));
+    assert.ok(formatReportMarkdown(warn).includes('## sanad: WARN'));
+  });
+});

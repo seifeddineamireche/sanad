@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First release.
+
+- `verifyOutput`: checks each claim's quote against the page it cites and returns a verdict per claim, a decision (PASS, WARN or BLOCK) and a score.
+- `sanad` command line tool: `sanad check [files...]`, with `--format`, `--fail-on`, `--policy`, `--allow-domain`, `--block-domain`, `--lenient`, `--timeout`, `--allow-private-hosts` and `--quiet`. Exit codes 0, 1 and 2.
+- Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
+- Whole-token quote matching.
+- Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.
+- Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
+- Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page.
+- Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
+- Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording.
+- Zero runtime dependencies. Node.js 20 or later.

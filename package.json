@@ -1,0 +1,61 @@
+{
+  "name": "sanad",
+  "version": "0.1.0",
+  "description": "Check that quotes in AI-written or human-written text really appear on the pages they cite. Deterministic, no LLM calls, zero runtime dependencies. Library and CLI.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "sanad": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "node -e \"require('fs').rmSync('dist-tests',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "keywords": [
+    "citation",
+    "quote",
+    "fact-check",
+    "verification",
+    "llm",
+    "ai",
+    "hallucination",
+    "rag",
+    "wikipedia",
+    "arabic",
+    "cli"
+  ],
+  "author": "Seif Eddine Amireche (https://github.com/seifeddineamireche)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seifeddineamireche/sanad.git"
+  },
+  "bugs": {
+    "url": "https://github.com/seifeddineamireche/sanad/issues"
+  },
+  "homepage": "https://github.com/seifeddineamireche/sanad#readme",
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "typescript": "^5.8.2"
+  }
+}

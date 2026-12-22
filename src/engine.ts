@@ -1,0 +1,307 @@
+import { createHash } from 'node:crypto';
+import { DEFAULT_SOURCE_ADAPTERS, SourceAdapterRegistry } from './adapters.js';
+import {
+  containsQuote,
+  DEFAULT_RISKY_WORDS,
+  findClosestSnippet,
+  normalizeForMatch
+} from './normalize.js';
+import { DEFAULT_USER_AGENT, defaultLookup, isSafeHttpUrl } from './net.js';
+import { parseMarkdownClaims } from './parser.js';
+import { DEFAULT_POLICY_RULES } from './rules.js';
+import type {
+  ClaimInput,
+  ClaimVerdict,
+  ClaimVerificationResult,
+  OverallDecision,
+  VerificationInput,
+  VerificationPolicy,
+  SourceFetchContext,
+  VerificationReport,
+  VerifyOptions
+} from './types.js';
+
+export const DEFAULT_POLICY: VerificationPolicy = {
+  strictMode: true,
+  requireCitationsForNumbers: true,
+  minQuoteLength: 12,
+  allowedDomains: [],
+  blockedDomains: [],
+  bannedPhrases: [],
+  riskyWords: [...DEFAULT_RISKY_WORDS]
+};
+
+export function resolvePolicy(partial?: Partial<VerificationPolicy>): VerificationPolicy {
+  return {
+    strictMode: partial?.strictMode ?? DEFAULT_POLICY.strictMode,
+    requireCitationsForNumbers:
+      partial?.requireCitationsForNumbers ?? DEFAULT_POLICY.requireCitationsForNumbers,
+    minQuoteLength: partial?.minQuoteLength ?? DEFAULT_POLICY.minQuoteLength,
+    allowedDomains: [...(partial?.allowedDomains ?? DEFAULT_POLICY.allowedDomains)],
+    blockedDomains: [...(partial?.blockedDomains ?? DEFAULT_POLICY.blockedDomains)],
+    bannedPhrases: [...(partial?.bannedPhrases ?? DEFAULT_POLICY.bannedPhrases)],
+    riskyWords: [...(partial?.riskyWords ?? DEFAULT_POLICY.riskyWords)]
+  };
+}
+
+interface PageText {
+  text: string;
+  normalized: string;
+}
+
+interface LoadedPage {
+  main: PageText;
+  method: string;
+  loadFallback?: () => Promise<PageText>;
+}
+
+function toPageText(text: string): PageText {
+  const plain = String(text ?? '');
+  return { text: plain, normalized: normalizeForMatch(plain) };
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export async function verifyOutput(
+  input: VerificationInput,
+  options: VerifyOptions = {}
+): Promise<VerificationReport> {
+  const startedAt = Date.now();
+  const policy = resolvePolicy(input.policy);
+  const allowPrivateHosts = options.allowPrivateHosts ?? false;
+  const fetchCtx: SourceFetchContext = {
+    fetchImpl: options.fetchImpl ?? fetch,
+    timeoutMs: options.timeoutMs ?? 15_000,
+    maxRetries: options.maxRetries ?? 3,
+    retryBaseDelayMs: options.retryBaseDelayMs ?? 500,
+    maxResponseBytes: options.maxResponseBytes ?? 5_000_000,
+    maxRedirects: options.maxRedirects ?? 5,
+    userAgent: options.userAgent ?? DEFAULT_USER_AGENT,
+    allowPrivateHosts,
+    lookup: options.lookup ?? defaultLookup
+  };
+  const useCache = options.useCache ?? true;
+  const cache = options.cache;
+
+  const adapterRegistry = new SourceAdapterRegistry(options.adapters ?? DEFAULT_SOURCE_ADAPTERS);
+  const rules = options.rules ?? DEFAULT_POLICY_RULES;
+
+  const hasText = typeof input.text === 'string' && input.text.trim().length > 0;
+  const claims: ClaimInput[] =
+    Array.isArray(input.claims) && input.claims.length > 0
+      ? input.claims
+      : hasText
+        ? parseMarkdownClaims(input.text ?? '', policy.riskyWords)
+        : [];
+
+  const policyFindings = rules.flatMap((rule) => rule.evaluate({ text: input.text, claims }, policy));
+
+  // One fetch per URL per run. Failed fetches are kept too, so a dead URL cited by
+  // several claims is not retried for each of them.
+  const pageMemo = new Map<string, Promise<LoadedPage>>();
+
+  const fetchPage = async (url: string): Promise<LoadedPage> => {
+    const adapter = adapterRegistry.resolve(url);
+    if (!adapter) {
+      throw new Error(`no source adapter handles ${url}`);
+    }
+    const fetched = await adapter.fetchText(url, fetchCtx);
+    const page: LoadedPage = { main: toPageText(fetched.text), method: fetched.method };
+    const fallbackText = fetched.fallbackText;
+    if (fallbackText) {
+      let pending: Promise<PageText> | undefined;
+      page.loadFallback = () => (pending ??= fallbackText().then(toPageText));
+    }
+    return page;
+  };
+
+  const loadPage = (url: string): Promise<LoadedPage> => {
+    let pending = pageMemo.get(url);
+    if (!pending) {
+      pending = fetchPage(url);
+      pageMemo.set(url, pending);
+    }
+    return pending;
+  };
+
+  const checkClaim = async (item: ClaimInput, index: number): Promise<ClaimVerificationResult> => {
+    const t0 = Date.now();
+    const claim = String(item.claim ?? '');
+    const sourceUrl = String(item.sourceUrl ?? '').trim();
+    const quote = String(item.quote ?? '').trim();
+    const hasQuote = quote.length > 0;
+    const subject = hasQuote ? 'Quote' : 'Claim text';
+
+    const result = (
+      verdict: ClaimVerdict,
+      reason: string,
+      extra: { method?: string; closestSnippet?: string } = {}
+    ): ClaimVerificationResult => {
+      const out: ClaimVerificationResult = {
+        index,
+        claim,
+        quote,
+        sourceUrl,
+        verdict,
+        reason,
+        latencyMs: Date.now() - t0
+      };
+      if (extra.method) out.method = extra.method;
+      if (extra.closestSnippet) out.closestSnippet = extra.closestSnippet;
+      return out;
+    };
+
+    // uncited-claims errors are reported as REJECTED_NO_SOURCE below, not as policy violations.
+    const policyError = policyFindings.find(
+      (f) => f.claimIndex === index && f.severity === 'error' && f.ruleId !== 'uncited-claims'
+    );
+    if (policyError) {
+      return result('REJECTED_POLICY_VIOLATION', policyError.message);
+    }
+
+    if (!sourceUrl) {
+      const uncitedError = policyFindings.find(
+        (f) => f.claimIndex === index && f.severity === 'error' && f.ruleId === 'uncited-claims'
+      );
+      return result(
+        policy.strictMode || uncitedError ? 'REJECTED_NO_SOURCE' : 'UNSUPPORTED_CLAIM',
+        uncitedError?.message ?? 'Claim has no source URL.'
+      );
+    }
+
+    if (!isSafeHttpUrl(sourceUrl, allowPrivateHosts)) {
+      return result(
+        'REJECTED_UNREACHABLE_SOURCE',
+        allowPrivateHosts
+          ? `Source URL "${sourceUrl}" is not an http(s) URL without credentials.`
+          : `Source URL "${sourceUrl}" is not an http(s) URL on a public host without credentials.`
+      );
+    }
+
+    const needle = hasQuote ? quote : claim;
+    const normalizedNeedle = normalizeForMatch(needle);
+    const needleLength = normalizedNeedle.replace(/ /g, '').length;
+    if (needleLength < policy.minQuoteLength) {
+      return result(
+        'REJECTED_QUOTE_NOT_FOUND',
+        `${subject} is too short to check: ${needleLength} characters after normalization, the minimum is ${policy.minQuoteLength}.`
+      );
+    }
+
+    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${normalizedNeedle}`).digest('hex');
+    if (useCache && cache?.has(cacheKey)) {
+      return result('VERIFIED', `${subject} matched an earlier verified result in the cache.`, {
+        method: 'cache'
+      });
+    }
+
+    try {
+      const page = await loadPage(sourceUrl);
+      let searched = page.main;
+      let method: string | undefined;
+
+      if (containsQuote(page.main.normalized, normalizedNeedle)) {
+        method = page.method;
+      } else if (page.loadFallback) {
+        searched = await page.loadFallback();
+        if (containsQuote(searched.normalized, normalizedNeedle)) {
+          method = 'html_fallback';
+        }
+      }
+
+      if (method) {
+        cache?.set(cacheKey, { url: sourceUrl, checkedAt: new Date().toISOString() });
+        const where = method === 'html_fallback' ? 'in the full HTML of the page' : `on the page (${method})`;
+        return result('VERIFIED', `${subject} found word for word ${where}.`, { method });
+      }
+
+      const closestSnippet = findClosestSnippet(searched.text, needle);
+      if (hasQuote) {
+        return result('REJECTED_QUOTE_NOT_FOUND', `Quote is not on ${sourceUrl} word for word.`, {
+          method: page.method,
+          closestSnippet
+        });
+      }
+      return result(
+        policy.strictMode ? 'REJECTED_QUOTE_NOT_FOUND' : 'UNSUPPORTED_CLAIM',
+        `Claim has no direct quote, and its text is not on ${sourceUrl} word for word.`,
+        { method: page.method, closestSnippet }
+      );
+    } catch (err) {
+      return result('REJECTED_UNREACHABLE_SOURCE', `Could not fetch ${sourceUrl}: ${errorMessage(err)}`);
+    }
+  };
+
+  const claimResults: ClaimVerificationResult[] = [];
+  for (const [index, item] of claims.entries()) {
+    claimResults.push(await checkClaim(item, index));
+  }
+
+  const totalClaims = claimResults.length;
+  const verifiedClaims = claimResults.filter((c) => c.verdict === 'VERIFIED').length;
+  const rejectedClaims = claimResults.filter((c) => c.verdict.startsWith('REJECTED_')).length;
+  const unsupportedClaims = claimResults.filter((c) => c.verdict === 'UNSUPPORTED_CLAIM').length;
+  const policyErrors = policyFindings.filter((f) => f.severity === 'error').length;
+  const policyWarnings = policyFindings.filter((f) => f.severity === 'warning').length;
+  const warningCount = policyWarnings + unsupportedClaims;
+
+  let decision: OverallDecision = 'PASS';
+  if (rejectedClaims > 0 || policyErrors > 0) {
+    decision = 'BLOCK';
+  } else if (warningCount > 0 || (totalClaims === 0 && hasText)) {
+    decision = 'WARN';
+  }
+
+  const score = totalClaims === 0 ? 100 : Math.round((100 * verifiedClaims) / totalClaims);
+
+  return {
+    decision,
+    passed: decision !== 'BLOCK',
+    score,
+    totalClaims,
+    verifiedClaims,
+    rejectedClaims,
+    warningCount,
+    claims: claimResults,
+    policyFindings,
+    durationMs: Date.now() - startedAt,
+    checkedAt: new Date().toISOString()
+  };
+}
+
+function oneLine(text: string): string {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function formatReportMarkdown(report: VerificationReport): string {
+  const lines: string[] = [
+    `## sanad: ${report.decision}`,
+    '',
+    `Verified ${report.verifiedClaims} of ${report.totalClaims} claims (score ${report.score}/100).`
+  ];
+
+  if (report.claims.length > 0) {
+    lines.push('', '### Claims', '');
+    for (const c of report.claims) {
+      lines.push(`- \`${c.verdict}\` ${oneLine(c.claim) || '(empty claim)'}`);
+      if (c.quote) lines.push(`  - Quote: "${oneLine(c.quote)}"`);
+      if (c.sourceUrl) lines.push(`  - Source: ${c.sourceUrl}`);
+      lines.push(`  - Reason: ${oneLine(c.reason)}`);
+      if (c.closestSnippet) {
+        lines.push(`  - Closest text on the page: "${oneLine(c.closestSnippet)}"`);
+      }
+    }
+  }
+
+  if (report.policyFindings.length > 0) {
+    lines.push('', '### Policy findings', '');
+    for (const f of report.policyFindings) {
+      const where = f.claimIndex === undefined ? '' : ` (claim ${f.claimIndex + 1})`;
+      lines.push(`- \`${f.severity}\` ${f.ruleId}${where}: ${oneLine(f.message)}`);
+    }
+  }
+
+  return lines.join('\n');
+}

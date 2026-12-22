@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  containsQuote,
+  extractDomain,
+  extractNumbers,
+  extractRiskyWords,
+  findClosestSnippet,
+  htmlToPlainText,
+  normalizeForMatch,
+  normalizeSpaces
+} from '../src/normalize.js';
+
+describe('normalizeForMatch', () => {
+  it('lowercases and collapses punctuation and whitespace into single spaces', () => {
+    assert.equal(normalizeForMatch('  Hello,   WORLD!!\n\tAgain.  '), 'hello world again');
+  });
+
+  it('returns an empty string for empty or punctuation-only input', () => {
+    assert.equal(normalizeForMatch(''), '');
+    assert.equal(normalizeForMatch(' ... --- !!! '), '');
+  });
+
+  it('applies NFKC before lowercasing', () => {
+    assert.equal(normalizeForMatch('\uFB01nal \uFF21\uFF22\uFF23'), 'final abc');
+  });
+
+  it('removes citation markers of every supported form', () => {
+    const text = 'Paris[12] is big[a] and old[note 3] indeed[citation needed].';
+    assert.equal(normalizeForMatch(text), 'paris is big and old indeed');
+  });
+
+  it('keeps ordinary bracketed words', () => {
+    assert.equal(normalizeForMatch('[hello world]'), 'hello world');
+  });
+
+  it('removes tatweel and Arabic diacritics', () => {
+    assert.equal(normalizeForMatch('\u0645\u064F\u062D\u064E\u0645\u0651\u064E\u062F'), '\u0645\u062D\u0645\u062F');
+    assert.equal(normalizeForMatch('\u0643\u0640\u062A\u0640\u0627\u0628'), '\u0643\u062A\u0627\u0628');
+    assert.equal(normalizeForMatch('\u0647\u0670\u0630\u0627'), '\u0647\u0630\u0627');
+  });
+
+  it('folds alef variants, alef maqsura and teh marbuta', () => {
+    assert.equal(normalizeForMatch('\u0623\u0625\u0622\u0671'), '\u0627\u0627\u0627\u0627');
+    assert.equal(normalizeForMatch('\u0645\u0635\u0637\u0641\u0649'), '\u0645\u0635\u0637\u0641\u064A');
+    assert.equal(normalizeForMatch('\u0645\u062F\u064A\u0646\u0629'), '\u0645\u062F\u064A\u0646\u0647');
+  });
+
+  it('maps Arabic-Indic and Eastern Arabic-Indic digits to ASCII digits', () => {
+    assert.equal(
+      normalizeForMatch('\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669 \u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9'),
+      '0123456789 0123456789'
+    );
+  });
+
+  it('makes a diacritized, tatweel-stretched, Indic-digit phrase equal its plain form', () => {
+    const decorated = '\u0633\u064E\u0646\u064E\u0629\u064F \u0661\u0669\u0665\u0662';
+    const plain = '\u0633\u0646\u0647 1952';
+    assert.equal(normalizeForMatch(decorated), normalizeForMatch(plain));
+  });
+});
+
+describe('containsQuote', () => {
+  const page = normalizeForMatch('The category list includes a cat, a concat helper and 1932.');
+
+  it('matches a whole-token phrase', () => {
+    assert.equal(containsQuote(page, normalizeForMatch('a cat')), true);
+    assert.equal(containsQuote(page, normalizeForMatch('The category list')), true);
+    assert.equal(containsQuote(page, normalizeForMatch('and 1932')), true);
+  });
+
+  it('does not match a quote that sits inside a longer word', () => {
+    assert.equal(containsQuote(normalizeForMatch('the category'), normalizeForMatch('cat')), false);
+    assert.equal(containsQuote(normalizeForMatch('a concat helper'), normalizeForMatch('cat helper')), false);
+    assert.equal(containsQuote(normalizeForMatch('the category list'), normalizeForMatch('the cat')), false);
+  });
+
+  it('does not match a number inside a longer number', () => {
+    assert.equal(containsQuote(normalizeForMatch('opened in 19321'), normalizeForMatch('opened in 1932')), false);
+  });
+
+  it('returns false for an empty quote', () => {
+    assert.equal(containsQuote(page, ''), false);
+  });
+});
+
+describe('extractNumbers', () => {
+  it('finds ASCII numbers, percentages and thousands separators', () => {
+    assert.deepEqual(extractNumbers('Grew 12.5% to 1,200 units'), ['12.5%', '1200']);
+  });
+
+  it('sees Arabic-Indic digits as ASCII digits', () => {
+    assert.ok(extractNumbers('\u0633\u0646\u0629 \u0661\u0669\u0665\u0662').includes('1952'));
+  });
+});
+
+describe('htmlToPlainText', () => {
+  const source = [
+    '<html><head><title>Hidden title</title></head><body>',
+    '<!-- secret comment -->',
+    '<p>First&nbsp;para &amp; &quot;quoted&quot; &#39;x&#39; &apos;y&apos; &lt;b&gt; &#65; &#x42;</p>',
+    '<script>evil()</script><style>.a{}</style><noscript>noscript text</noscript>',
+    '<template>template text</template><svg><text>svg text</text></svg>',
+    '<p>Cited fact<sup class="reference"><a href="#n">[1]</a></sup> stays.</p>',
+    '<div>Second</div>',
+    '</body></html>'
+  ].join('');
+  const text = htmlToPlainText(source);
+
+  it('drops head, comments, script, style, noscript, template and svg', () => {
+    for (const hidden of ['Hidden title', 'secret comment', 'evil()', '.a{}', 'noscript text', 'template text', 'svg text']) {
+      assert.ok(!text.includes(hidden), `should not contain "${hidden}"`);
+    }
+  });
+
+  it('drops Wikipedia reference markers but keeps the sentence', () => {
+    assert.ok(!text.includes('[1]'));
+    assert.ok(text.includes('Cited fact'));
+    assert.ok(text.includes('stays.'));
+  });
+
+  it('keeps other sup elements', () => {
+    assert.ok(htmlToPlainText('<p>x<sup>2</sup> value</p>').includes('2'));
+  });
+
+  it('decodes named and numeric entities', () => {
+    assert.ok(text.includes('First para & "quoted" \'x\' \'y\' <b> A B'));
+  });
+
+  it('turns block elements into line breaks', () => {
+    const lines = text.split('\n').map((l) => l.trim());
+    assert.ok(lines.includes('Second'));
+    assert.ok(lines.length >= 3);
+  });
+
+  it('reads the English fixture without markers, scripts or comments', async () => {
+    const { fixture } = await import('./helpers.js');
+    const plain = htmlToPlainText(fixture('wikipedia-en.html'));
+    assert.ok(plain.includes('Total length'));
+    assert.ok(plain.includes('1,149 metres'));
+    assert.ok(!plain.includes('[1]'));
+    assert.ok(!plain.includes('Hidden script sentence'));
+    assert.ok(!plain.includes('navigation comment'));
+    assert.ok(!plain.includes('Enable scripts'));
+  });
+});
+
+describe('kept helpers', () => {
+  it('normalizeSpaces collapses whitespace', () => {
+    assert.equal(normalizeSpaces('  a \n\t b  '), 'a b');
+  });
+
+  it('extractDomain returns a lowercase host or null', () => {
+    assert.equal(extractDomain('https://Docs.Example.com/x?y=1'), 'docs.example.com');
+    assert.equal(extractDomain('not a url'), null);
+  });
+
+  it('extractRiskyWords matches whole English words and Arabic words', () => {
+    assert.deepEqual(extractRiskyWords('This is the only option', ['only', 'record']), ['only']);
+    assert.deepEqual(extractRiskyWords('It is lonely', ['only']), []);
+    assert.deepEqual(extractRiskyWords('\u0647\u0630\u0627 \u0645\u0633\u062A\u062D\u064A\u0644', ['\u0645\u0633\u062A\u062D\u064A\u0644']), ['\u0645\u0633\u062A\u062D\u064A\u0644']);
+  });
+
+  it('findClosestSnippet returns the sentence with the most overlap', () => {
+    const page = 'Bananas are yellow fruit grown in warm regions. The bridge was designed by Harlan Voss in 1930. Cats sleep a lot.';
+    const snippet = findClosestSnippet(page, 'The bridge was designed by Ada Quill');
+    assert.ok(snippet?.includes('Harlan Voss'));
+  });
+
+  it('findClosestSnippet returns undefined when nothing overlaps', () => {
+    assert.equal(findClosestSnippet('Completely unrelated sentence about gardening tools.', 'quantum entanglement experiment'), undefined);
+  });
+});

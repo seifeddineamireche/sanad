@@ -1,0 +1,35 @@
+name: Bug report
+description: sanad gave a wrong verdict, crashed, or behaved unexpectedly
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what did sanad do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Input and command
+      description: The text or JSON you checked and the command or code you ran. For a wrong verdict, include the source URL and the quote. Remove anything private.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The report or error message.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: sanad version
+      placeholder: "output of sanad --version"
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version and operating system
+      placeholder: "for example Node 22.4, Windows 11"

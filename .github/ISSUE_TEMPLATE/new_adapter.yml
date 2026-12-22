@@ -1,0 +1,29 @@
+name: New source adapter
+description: Propose or claim an adapter for a kind of source (a site with an API, a file type)
+labels: ["enhancement", "adapter"]
+body:
+  - type: input
+    id: adapter_id
+    attributes:
+      label: Proposed adapter id
+      placeholder: "for example arxiv, github-raw"
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Source and how to read it
+      description: Which URLs should it handle, and which public API or page format gives the text? Link the documentation.
+    validations:
+      required: true
+  - type: textarea
+    id: limits
+    attributes:
+      label: Known limits
+      description: Rate limits, size limits, content that needs JavaScript or a login (these are not supported).
+  - type: checkboxes
+    id: willing
+    attributes:
+      label: Contribution
+      options:
+        - label: I plan to write this adapter myself

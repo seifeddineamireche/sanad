@@ -1,0 +1,238 @@
+# sanad
+
+[![CI](https://github.com/seifeddineamireche/sanad/actions/workflows/ci.yml/badge.svg)](https://github.com/seifeddineamireche/sanad/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+sanad checks that the quotes in a piece of text really appear on the pages the text cites. It is a TypeScript library and a command line tool with zero runtime dependencies. It is deterministic: it makes no LLM calls and compares strings after a fixed normalization.
+
+It is meant for text written by an LLM or by a person, where every quote should be backed by a link.
+
+سند: أداة مفتوحة المصدر تتحقق من أن الاقتباسات الواردة في نص (مكتوب بواسطة نموذج لغوي أو بشرياً) موجودة فعلاً في الصفحات التي يستشهد بها، مع دعم المطابقة العربية (التشكيل، التطويل، الهمزات، الأرقام الهندية).
+
+## What a result proves, and what it does not
+
+- **VERIFIED means the words are on the page.** It does not mean the claim is true. A page can be wrong, can be satirical, or can quote someone in order to disagree.
+- **Paraphrases cannot be verified word for word.** sanad matches whole words in order. A claim that restates a source in other words will not match, and is reported as unsupported or rejected.
+- **Pages change.** A result describes the page at the moment of the check. A cached result can be older.
+- **Pages rendered by JavaScript are not supported.** sanad reads the HTML the server sends. It starts no browser, so text that a script adds afterwards is not seen. PDFs and images are not supported either.
+
+## Install
+
+sanad is not on npm yet. Until the first release, build it from source (Node.js 20 or later):
+
+```sh
+git clone https://github.com/seifeddineamireche/sanad.git
+cd sanad
+npm ci
+npm run build
+npm link
+sanad --version
+```
+
+After the first release it will be `npm install sanad`. ESM only.
+
+## Command line
+
+```sh
+# check a Markdown file
+sanad check answer.md
+
+# several files, or standard input
+sanad check a.md b.md
+cat answer.md | sanad check
+
+# a JSON file is a VerificationInput: { "text"?, "claims"?, "policy"? }
+sanad check input.json --format json
+
+# only trust these domains, and fail on warnings too
+sanad check answer.md --allow-domain wikipedia.org --fail-on warn
+```
+
+Output for a file with one real quote and one invented quote, both citing the English Wikipedia article on the Eiffel Tower (run on 22 December 2026; the closest text is shortened here):
+
+```
+[OK] Its builders "designed and built the tower from 1887 to 1889".
+    source: https://en.wikipedia.org/wiki/Eiffel_Tower
+    VERIFIED: Quote found word for word on the page (wikipedia_api).
+[FAIL] It is also said that "the tower is made entirely of solid gold".
+    source: https://en.wikipedia.org/wiki/Eiffel_Tower
+    REJECTED_QUOTE_NOT_FOUND: Quote is not on https://en.wikipedia.org/wiki/Eiffel_Tower word for word.
+    closest text: "During its construction, the Eiffel Tower surpassed the Washington Monument to become ..."
+
+sanad: BLOCK - 1 of 2 claims verified (score 50/100)
+```
+
+### Options
+
+| Option | Meaning |
+| --- | --- |
+| `--format text\|markdown\|json` | Output format. Default `text`. |
+| `--fail-on block\|warn\|never` | When to exit with 1. Default `block`. `warn` fails on WARN or BLOCK. |
+| `--policy <file.json>` | A partial policy (see below). Flags override it. |
+| `--allow-domain <d>` | Only allow these source domains. Repeatable. |
+| `--block-domain <d>` | Block these source domains. Repeatable. |
+| `--lenient` | Sets `strictMode` to false. |
+| `--timeout <ms>` | Timeout of each HTTP request. |
+| `--allow-private-hosts` | Allow sources on private addresses. Only for trusted local testing. |
+| `-q`, `--quiet` | Print only the summary line (text format). |
+| `-h`, `--help` / `-v`, `--version` | Usage / version. |
+
+With no files, or with `-`, sanad reads standard input. If standard input is a terminal and no file is given, it prints the usage and exits with 2. Colour is used only when standard output is a terminal and `NO_COLOR` is not set. With `--format json` the output is the report for one input, or an array of `{ file, report }` for several files.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success: the result did not reach the `--fail-on` level. |
+| 1 | The check failed according to `--fail-on`. |
+| 2 | Usage or input error: unknown option, unreadable file, invalid JSON, bad option value. |
+
+## Library
+
+```ts
+import { verifyOutput, formatReportMarkdown } from 'sanad';
+
+const report = await verifyOutput({
+  text: 'The company [1] "designed and built the tower from 1887 to 1889".\n\n[1]: https://en.wikipedia.org/wiki/Eiffel_Tower'
+});
+
+console.log(report.decision, report.score); // PASS 100
+console.log(formatReportMarkdown(report));
+```
+
+Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ claim, sourceUrl?, quote?, id? }`. A `policy` is optional.
+
+### Parsing Markdown
+
+- Fenced code blocks and headings are skipped.
+- List markers (`-`, `*`, `+`, a bullet, `1.` or `1)`) are removed. A line that starts with "2024 was ..." keeps its number.
+- Reference definitions (`[1]: https://...`) and footnotes (`[^1]: https://...`) are collected and are not claims.
+- The URL of a sentence is taken, in this order, from an inline link, from a reference or footnote call (`[1]`, `[^1]`), or from a bare URL. Trailing `.,;:!?)` is stripped.
+- Each quoted span of 10 characters or more, in `"..."`, curly quotes or guillemets, becomes its own claim and shares the URL of its sentence. A sentence without a quote becomes one claim if it has a URL, a number or a risky word.
+
+### VerifyOptions
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `fetchImpl` | global `fetch` | HTTP implementation. |
+| `allowPrivateHosts` | `false` | Allow private, loopback and link-local sources. |
+| `timeoutMs` | `15000` | Timeout of each request. |
+| `maxRetries` | `3` | Attempts per request, counting the first. |
+| `retryBaseDelayMs` | `500` | Attempt n waits n times this before the next one. |
+| `maxResponseBytes` | `5000000` | Largest accepted body. |
+| `maxRedirects` | `5` | Redirects followed; each hop is checked. |
+| `userAgent` | `DEFAULT_USER_AGENT` | User-Agent header. |
+| `lookup` | `node:dns` lookup | Name resolver used for the private-address check. |
+| `adapters` | built-in adapters | Source adapters. |
+| `rules` | built-in rules | Policy rules. |
+| `cache` | none | A `Map` that remembers verified quotes across runs. |
+| `useCache` | `true` | Use `cache` when one is given. |
+
+## Verdicts
+
+Each claim gets one verdict. Steps run in this order and the first that applies wins.
+
+| Verdict | When |
+| --- | --- |
+| `REJECTED_POLICY_VIOLATION` | A policy rule reported an error for the claim. |
+| `REJECTED_NO_SOURCE` | No URL, in strict mode. |
+| `UNSUPPORTED_CLAIM` | No URL in lenient mode; or no direct quote and its text is not on the page word for word, in lenient mode. |
+| `REJECTED_UNREACHABLE_SOURCE` | The URL is unsafe (not http or https, has credentials, private address) or the page could not be fetched. |
+| `REJECTED_QUOTE_NOT_FOUND` | The quote (or claim text) is shorter than `minQuoteLength`, or is not on the page. The report gives the closest text it found. |
+| `VERIFIED` | The quote appears on the page as whole words in order. |
+
+The text that is searched for is the quote; if there is no quote, it is the claim text. Search is done on the page text and then on the adapter's fallback text, if it has one. A result found in the cache has method `cache`.
+
+## Decision and score
+
+- **BLOCK**: any claim is `REJECTED_*`, or any policy finding is an error.
+- **WARN**: no BLOCK, but there is a warning finding or an `UNSUPPORTED_CLAIM`, or text was given but no claims were found in it.
+- **PASS**: otherwise.
+- `passed` is `decision !== 'BLOCK'`.
+- `score` is an integer from 0 to 100: `Math.round(100 * verifiedClaims / totalClaims)`, or 100 when there are no claims. There are no penalties. The score is a ratio, not a measure of truth.
+
+## Policy options
+
+Pass a `policy` in the input, or `--policy file.json` on the command line. Missing fields keep their defaults.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `strictMode` | `true` | In strict mode a claim with no source, or with no direct quote and a text that is not on the page word for word, is rejected. When false it is reported as unsupported (WARN). Uncited numbers are an error in strict mode and a warning otherwise. |
+| `requireCitationsForNumbers` | `true` | A claim with a number and no source URL is flagged. |
+| `minQuoteLength` | `12` | Smallest needle, counted in normalized characters without spaces. |
+| `allowedDomains` | `[]` | If not empty, only these domains (and their subdomains) may be cited. |
+| `blockedDomains` | `[]` | These domains (and their subdomains) may not be cited. |
+| `bannedPhrases` | `[]` | `{ phrase, reason }` entries; a phrase found in the text or a claim is an error. |
+| `riskyWords` | built-in list | Absolute words such as "never" or "only"; an uncited claim containing one gets a warning. |
+
+## Arabic and Unicode matching
+
+Both the page and the quote are normalized before comparing, so cosmetic differences do not cause a miss:
+
+1. Unicode NFKC, then lower case.
+2. Citation markers such as `[12]`, `[a]`, `[note 3]` and `[citation needed]` are removed.
+3. Arabic is folded: tatweel and the diacritics (U+064B to U+065F, U+0670) are removed; the alef forms أ إ آ ٱ become ا; ى becomes ي; ة becomes ه; Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9) become 0 to 9.
+4. Everything that is not a letter or a number is a separator.
+5. Tokens are joined with single spaces.
+
+A quote matches only as whole tokens, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison.
+
+HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<svg>` and Wikipedia citation markers are dropped, block elements become line breaks, and entities are decoded.
+
+## Built-in sources
+
+- **Wikipedia** (including `m.` hosts and `/w/index.php?title=` URLs): read through the MediaWiki API, with the HTML page as fallback.
+- **Any other web page**: HTML is converted to text; `text/plain`, `text/markdown` and `application/json` are used as they are. Other content types, such as PDF and images, are rejected.
+
+## Security summary
+
+Cited URLs are untrusted input. By default sanad accepts only http and https, refuses URLs with credentials, `localhost` and private addresses, resolves host names and refuses private results, checks every redirect hop, caps the body size, and uses timeouts. It never runs scripts.
+
+Known limit: the DNS check and the real connection resolve the name separately, so DNS rebinding is possible. For hostile input, run sanad behind an egress firewall. Details are in [SECURITY.md](SECURITY.md).
+
+## Extending
+
+```ts
+import { defineSourceAdapter, definePolicyRule, fetchWithRetry, verifyOutput } from 'sanad';
+
+const arxiv = defineSourceAdapter({
+  id: 'arxiv',
+  name: 'arXiv abstract pages',
+  description: 'Reads abstract pages from arxiv.org',
+  priority: 50, // higher runs first
+  canHandle: (url) => new URL(url).hostname === 'arxiv.org',
+  async fetchText(url, ctx) {
+    const res = await fetchWithRetry(url, ctx, 'text/html');
+    return { text: res.text, method: 'arxiv_html' };
+  }
+});
+
+const noDraft = definePolicyRule({
+  id: 'no-draft',
+  name: 'No draft marker',
+  description: 'Blocks text that contains DRAFT',
+  evaluate: (input) =>
+    input.text?.includes('DRAFT')
+      ? [{ ruleId: 'no-draft', severity: 'error', message: 'Text contains DRAFT.' }]
+      : []
+});
+
+await verifyOutput({ text: '...' }, { adapters: [arxiv], rules: [noDraft] });
+```
+
+`adapters` and `rules` replace the built-in lists. Always fetch through `fetchWithRetry` or `safeFetch` with the context you receive, so the safety checks apply. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Limitations
+
+- A quote on a page does not make a claim true.
+- Paraphrases are not verified; only words that appear in order on the page are.
+- Pages change, and a cached result may be out of date.
+- Pages rendered by JavaScript, PDFs and images are not supported.
+- Pages behind a login or a paywall are not readable.
+- Matching folds Arabic letter variants, so it is not an exact byte comparison.
+- DNS rebinding is not fully prevented (see Security summary).
+- sanad is not on npm yet.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
