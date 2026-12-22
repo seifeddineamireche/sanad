@@ -66,8 +66,22 @@ export function hangingFetch(): MockFetch {
     return new Promise<Response>((_resolve, reject) => {
       const signal = init?.signal;
       if (!signal) return;
-      if (signal.aborted) reject(signal.reason);
-      signal.addEventListener('abort', () => reject(signal.reason));
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      // A real request holds a socket open, which keeps Node running until the abort. This mock has
+      // no socket, and the timer behind AbortSignal.timeout() does not keep Node running, so the
+      // test runner could end the test before the timeout fires. Hold Node open the same way.
+      const keepAlive = setInterval(() => {}, 1000);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearInterval(keepAlive);
+          reject(signal.reason);
+        },
+        { once: true }
+      );
     });
   }) as typeof fetch;
   return { fetchImpl, calls, urls: () => calls.map((c) => c.url) };
