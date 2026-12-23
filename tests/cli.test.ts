@@ -278,6 +278,13 @@ describe('inputs', () => {
     );
   });
 
+  it('--exact-arabic tells teh marbuta from heh', async () => {
+    const files = { 'a.md': `قال "في المدرسه القديمة" ${PAGE}\n` };
+    const routes = { [PAGE]: html('<p>جلس في المدرسة القديمة</p>') };
+    assert.equal(await main(['check', 'a.md'], setup({ files, routes }).deps), 0);
+    assert.equal(await main(['check', 'a.md', '--exact-arabic'], setup({ files, routes }).deps), 1);
+  });
+
   it('--allow-private-hosts lets a localhost source be checked', async () => {
     const md = 'The bridge is described as "a steel cantilever bridge" at http://localhost:8080/bridge today.\n';
     const routes: MockRoutes = { 'http://localhost:8080/bridge': html(PAGE_HTML) };

@@ -28,6 +28,8 @@ export interface VerificationPolicy {
   blockedDomains: string[];
   bannedPhrases: BannedPhraseRule[];
   riskyWords: string[];
+  /** Tell ى from ي and ة from ه when a quote is compared with a page. Default false. */
+  exactArabic?: boolean;
 }
 
 export interface VerificationInput {
@@ -131,7 +133,8 @@ export interface VerifyOptions {
   rules?: PolicyRule[];
   /**
    * Verified results kept across runs. The key is the sha256 hex of
-   * `sourceUrl + '\n' + normalizeForMatch(needle)`.
+   * `sourceUrl + '\n' + normalizeForMatch(needle)`. With `exactArabic` the text ends in
+   * `'\nexactArabic'`, so that a result of the looser comparison is not reused.
    */
   cache?: Map<string, { url: string; checkedAt: string }>;
   /** Read hits from `cache`. Default true. Verified results are written to `cache` either way. */

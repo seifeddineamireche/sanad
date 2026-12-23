@@ -201,6 +201,29 @@ describe('Arabic matching', () => {
   });
 });
 
+describe('exactArabic', () => {
+  const routes: MockRoutes = { [PAGE]: html('<p>جلس الطالب على الكرسي في المدرسة القديمة</p>') };
+  const exact = claim('جلس الطَّالب على الكرسي في المدرسة');
+  const loose = claim('جلس الطالب علي الكرسي في المدرسه');
+
+  it('is off by default: ى equals ي and ة equals ه', async () => {
+    const { report } = await run([exact, loose], routes);
+    assert.deepEqual(report.claims.map((c) => c.verdict), ['VERIFIED', 'VERIFIED']);
+  });
+
+  it('tells the letters apart when it is on, and still ignores diacritics', async () => {
+    const { report } = await run([exact, loose], routes, {}, { exactArabic: true });
+    assert.deepEqual(report.claims.map((c) => c.verdict), ['VERIFIED', 'REJECTED_QUOTE_NOT_FOUND']);
+  });
+
+  it('does not reuse a cached result of the looser comparison', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    await run([loose], routes, { cache });
+    const { report } = await run([loose], routes, { cache }, { exactArabic: true });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+});
+
 describe('Wikipedia pages', () => {
   const wikiUrl = 'https://en.wikipedia.org/wiki/Aurora_Bridge';
   const wikiRoutes: MockRoutes = {

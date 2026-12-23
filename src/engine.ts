@@ -4,7 +4,8 @@ import {
   containsQuote,
   DEFAULT_RISKY_WORDS,
   findClosestSnippet,
-  normalizeForMatch
+  normalizeForMatch,
+  type MatchOptions
 } from './normalize.js';
 import { DEFAULT_USER_AGENT, defaultLookup, isSafeHttpUrl } from './net.js';
 import { parseMarkdownClaims } from './parser.js';
@@ -28,7 +29,8 @@ export const DEFAULT_POLICY: VerificationPolicy = {
   allowedDomains: [],
   blockedDomains: [],
   bannedPhrases: [],
-  riskyWords: [...DEFAULT_RISKY_WORDS]
+  riskyWords: [...DEFAULT_RISKY_WORDS],
+  exactArabic: false
 };
 
 export function resolvePolicy(partial?: Partial<VerificationPolicy>): VerificationPolicy {
@@ -40,7 +42,8 @@ export function resolvePolicy(partial?: Partial<VerificationPolicy>): Verificati
     allowedDomains: [...(partial?.allowedDomains ?? DEFAULT_POLICY.allowedDomains)],
     blockedDomains: [...(partial?.blockedDomains ?? DEFAULT_POLICY.blockedDomains)],
     bannedPhrases: [...(partial?.bannedPhrases ?? DEFAULT_POLICY.bannedPhrases)],
-    riskyWords: [...(partial?.riskyWords ?? DEFAULT_POLICY.riskyWords)]
+    riskyWords: [...(partial?.riskyWords ?? DEFAULT_POLICY.riskyWords)],
+    exactArabic: partial?.exactArabic ?? DEFAULT_POLICY.exactArabic
   };
 }
 
@@ -55,11 +58,6 @@ interface LoadedPage {
   loadFallback?: () => Promise<PageText>;
 }
 
-function toPageText(text: string): PageText {
-  const plain = String(text ?? '');
-  return { text: plain, normalized: normalizeForMatch(plain) };
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -70,6 +68,11 @@ export async function verifyOutput(
 ): Promise<VerificationReport> {
   const startedAt = Date.now();
   const policy = resolvePolicy(input.policy);
+  const matchOptions: MatchOptions = { exactArabic: policy.exactArabic };
+  const toPageText = (text: string): PageText => {
+    const plain = String(text ?? '');
+    return { text: plain, normalized: normalizeForMatch(plain, matchOptions) };
+  };
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
   const fetchCtx: SourceFetchContext = {
     fetchImpl: options.fetchImpl ?? fetch,
@@ -181,7 +184,7 @@ export async function verifyOutput(
     }
 
     const needle = hasQuote ? quote : claim;
-    const normalizedNeedle = normalizeForMatch(needle);
+    const normalizedNeedle = normalizeForMatch(needle, matchOptions);
     const needleLength = normalizedNeedle.replace(/ /g, '').length;
     if (needleLength < policy.minQuoteLength) {
       return result(
@@ -190,7 +193,8 @@ export async function verifyOutput(
       );
     }
 
-    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${normalizedNeedle}`).digest('hex');
+    const mode = policy.exactArabic ? '\nexactArabic' : '';
+    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${normalizedNeedle}${mode}`).digest('hex');
     if (useCache && cache?.has(cacheKey)) {
       return result('VERIFIED', `${subject} matched an earlier verified result in the cache.`, {
         method: 'cache'

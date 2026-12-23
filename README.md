@@ -72,6 +72,7 @@ sanad: BLOCK - 1 of 2 claims verified (score 50/100)
 | `--allow-domain <d>` | Only allow these source domains. Repeatable. |
 | `--block-domain <d>` | Block these source domains. Repeatable. |
 | `--lenient` | Sets `strictMode` to false. |
+| `--exact-arabic` | Sets `exactArabic` to true. |
 | `--timeout <ms>` | Timeout of each HTTP request. |
 | `--allow-private-hosts` | Allow sources on private addresses. Only for trusted local testing. |
 | `-q`, `--quiet` | Print only the summary line (text format). |
@@ -167,6 +168,7 @@ Pass a `policy` in the input, or `--policy file.json` on the command line. Missi
 | `blockedDomains` | `[]` | These domains (and their subdomains) may not be cited. |
 | `bannedPhrases` | `[]` | `{ phrase, reason }` entries; a phrase found in the text or a claim is an error. |
 | `riskyWords` | built-in list | Absolute words such as "never" or "only"; an uncited claim containing one gets a warning. |
+| `exactArabic` | `false` | Tell ى from ي and ة from ه when a quote is compared with a page. |
 
 ## Arabic and Unicode matching
 
@@ -178,7 +180,7 @@ Both the page and the quote are normalized before comparing, so cosmetic differe
 4. Everything that is not a letter or a number is a separator.
 5. Tokens are joined with single spaces.
 
-A quote matches only as whole tokens, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison.
+A quote matches only as whole tokens, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison. For example "على" (on) and "علي" (Ali) are the same word by default, because many pages write one for the other. With `exactArabic` (`--exact-arabic`) ى and ي, and ة and ه, stay different letters; diacritics, tatweel and the alef forms are still folded.
 
 HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<svg>` and Wikipedia citation markers are dropped, block elements become line breaks, and entities are decoded.
 

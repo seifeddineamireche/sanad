@@ -51,13 +51,15 @@ function mapArabicNumerals(text: string): string {
   });
 }
 
-function foldArabic(text: string): string {
+export interface MatchOptions {
+  /** Keep ى apart from ي, and ة apart from ه. Default false: each pair counts as one letter. */
+  exactArabic?: boolean;
+}
+
+function foldArabic(text: string, exact: boolean): string {
+  const folded = text.replace(ARABIC_MARKS_RX, '').replace(ARABIC_ALEF_RX, '\u0627');
   return mapArabicNumerals(
-    text
-      .replace(ARABIC_MARKS_RX, '')
-      .replace(ARABIC_ALEF_RX, '\u0627')
-      .replace(/\u0649/g, '\u064A')
-      .replace(/\u0629/g, '\u0647')
+    exact ? folded : folded.replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
   );
 }
 
@@ -65,13 +67,13 @@ function foldArabic(text: string): string {
  * The form used for matching a quote against a page: NFKC, lowercase, citation markers
  * removed, Arabic folded, then the letter and number tokens joined by single spaces.
  */
-export function normalizeForMatch(text: string): string {
+export function normalizeForMatch(text: string, options: MatchOptions = {}): string {
   const prepared = String(text ?? '')
     .normalize('NFKC')
     .toLowerCase()
     .replace(INVISIBLE_RX, '')
     .replace(CITATION_MARKER_RX, ' ');
-  return foldArabic(prepared)
+  return foldArabic(prepared, options.exactArabic ?? false)
     .split(TOKEN_SPLIT_RX)
     .filter((token) => token.length > 0)
     .join(' ');
