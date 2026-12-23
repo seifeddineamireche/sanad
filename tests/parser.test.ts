@@ -311,6 +311,7 @@ describe('parseMarkdownClaims: which source a quote belongs to', () => {
     assert.deepEqual(pairs(`It says "${Q1}" [1][2].`), [[Q1, A]]);
     assert.deepEqual(pairs(`It says "${Q2}" in [the page][2].`), [[Q2, B]]);
     assert.deepEqual(pairs(`It says "${Q2}" in [2024][2].`), [[Q2, B]]);
+    assert.deepEqual(pairs(`It says "${Q2}" in [the page][${B}].`), [[Q2, B]]);
   });
 
   it('takes the target of a link and not a URL in its text', () => {

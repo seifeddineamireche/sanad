@@ -136,7 +136,8 @@ function markSources(segment: string, refs: Map<string, string>, sources: Source
       return mark('inline', url && cleanUrl(url), linkLabelText(text));
     })
     .replace(REF_LINK_RX, (_m: string, text: string, label: string) => {
-      const target = resolveRef(refs, label);
+      // "[text][https://...]" is a common slip for "[text](https://...)".
+      const target = resolveRef(refs, label) ?? (/^\s*https?:\/\/\S+\s*$/i.test(label) ? cleanUrl(label.trim()) : undefined);
       // "[1][2]" is two citations when both numbers are defined.
       const own = CITATION_LABEL_RX.test(text.trim()) ? resolveRef(refs, text) : undefined;
       return own ? mark('reference', own) + mark('reference', target) : mark('reference', target, linkLabelText(text));
