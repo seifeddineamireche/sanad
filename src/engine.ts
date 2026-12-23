@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DEFAULT_SOURCE_ADAPTERS, SourceAdapterRegistry } from './adapters.js';
+import { hostOf } from './domains.js';
 import {
   containsQuoteParts,
   DEFAULT_RISKY_WORDS,
@@ -11,7 +12,7 @@ import {
 import { DEFAULT_USER_AGENT, defaultLookup, isSafeHttpUrl } from './net.js';
 import { codeSpan, oneLine } from './output.js';
 import { parseMarkdownClaims } from './parser.js';
-import { DEFAULT_POLICY_RULES } from './rules.js';
+import { DEFAULT_POLICY_RULES, domainAccessPolicyRule } from './rules.js';
 import type {
   ClaimInput,
   ClaimVerdict,
@@ -62,7 +63,15 @@ interface PageText {
 interface LoadedPage {
   main: PageText;
   method: string;
+  finalUrl?: string;
   loadFallback?: () => Promise<PageText>;
+}
+
+/** The host that a source was read from, when it redirected to another one. "www." is no difference. */
+function otherHost(sourceUrl: string, finalUrl: string | undefined): string | undefined {
+  const final = finalUrl === undefined ? null : hostOf(finalUrl);
+  const bare = (host: string | null) => host?.replace(/^www\./, '');
+  return final && bare(final) !== bare(hostOf(sourceUrl)) ? final : undefined;
 }
 
 function errorMessage(err: unknown): string {
@@ -118,7 +127,7 @@ export async function verifyOutput(
       throw new Error(`no source adapter handles ${url}`);
     }
     const fetched = await adapter.fetchText(url, fetchCtx);
-    const page: LoadedPage = { main: toPageText(fetched.text), method: fetched.method };
+    const page: LoadedPage = { main: toPageText(fetched.text), method: fetched.method, finalUrl: fetched.finalUrl };
     const fallbackText = fetched.fallbackText;
     if (fallbackText) {
       let pending: Promise<PageText> | undefined;
@@ -134,6 +143,18 @@ export async function verifyOutput(
       pageMemo.set(url, pending);
     }
     return pending;
+  };
+
+  // The domain lists also hold for the host that a source redirects to, because that is the page the
+  // evidence comes from. A caller who replaced the rules without this one has turned it off.
+  const domainRule = rules.find((rule) => rule.id === domainAccessPolicyRule.id);
+  const redirectError = (item: ClaimInput, index: number, finalUrl: string): string | undefined => {
+    const findings = domainRule?.evaluate({ claims: [{ ...item, sourceUrl: finalUrl }] }, policy) ?? [];
+    const finding = findings.find((f) => f.claimIndex === 0 && f.severity === 'error');
+    if (!finding) return undefined;
+    const message = `The cited URL redirects. ${finding.message}`;
+    policyFindings.push({ ...finding, claimIndex: index, message });
+    return message;
   };
 
   const checkClaim = async (item: ClaimInput, index: number): Promise<ClaimVerificationResult> => {
@@ -205,16 +226,28 @@ export async function verifyOutput(
 
     const mode = policy.exactArabic ? '\nexactArabic' : '';
     const cacheKey = createHash('sha256').update(`${sourceUrl}\n${parts.join('\n...\n')}${mode}`).digest('hex');
-    if (useCache && cache?.has(cacheKey)) {
-      return result('VERIFIED', `${subject} matched an earlier verified result in the cache.`, {
-        method: 'cache'
-      });
+    const cached = useCache ? cache?.get(cacheKey) : undefined;
+    if (cached) {
+      const error = cached.finalUrl === undefined ? undefined : redirectError(item, index, cached.finalUrl);
+      if (error) return result('REJECTED_POLICY_VIOLATION', error);
+      const host = otherHost(sourceUrl, cached.finalUrl);
+      return result(
+        'VERIFIED',
+        `${subject} matched an earlier verified result in the cache.${host ? ` The source redirects to ${host}.` : ''}`,
+        { method: 'cache' }
+      );
     }
 
     const isOn = (page: PageText): boolean => containsQuoteParts(page.normalized, parts, MAX_OMISSION_LENGTH);
 
     try {
       const page = await loadPage(sourceUrl);
+      const host = otherHost(sourceUrl, page.finalUrl);
+      if (host && page.finalUrl !== undefined) {
+        const error = redirectError(item, index, page.finalUrl);
+        if (error) return result('REJECTED_POLICY_VIOLATION', error, { method: page.method });
+      }
+      const redirected = host ? ` The source redirects to ${host}.` : '';
       let searched = page.main;
       let method: string | undefined;
 
@@ -228,12 +261,16 @@ export async function verifyOutput(
       }
 
       if (method) {
-        cache?.set(cacheKey, { url: sourceUrl, checkedAt: new Date().toISOString() });
+        cache?.set(cacheKey, {
+          url: sourceUrl,
+          checkedAt: new Date().toISOString(),
+          ...(host ? { finalUrl: page.finalUrl } : {})
+        });
         const where = method === 'html_fallback' ? 'in the full HTML of the page' : `on the page (${method})`;
         const how = inParts
           ? `found in ${parts.length} parts, in order, ${where}. The text left out between them was not checked.`
           : `found word for word ${where}.`;
-        return result('VERIFIED', `${subject} ${how}`, { method });
+        return result('VERIFIED', `${subject} ${how}${redirected}`, { method });
       }
 
       const closestSnippet = findClosestSnippet(searched.text, needle);
@@ -241,11 +278,11 @@ export async function verifyOutput(
         const reason = inParts
           ? `The ${parts.length} parts of the quote are not all on ${sourceUrl} word for word, in order and close together.`
           : `Quote is not on ${sourceUrl} word for word.`;
-        return result('REJECTED_QUOTE_NOT_FOUND', reason, { method: page.method, closestSnippet });
+        return result('REJECTED_QUOTE_NOT_FOUND', reason + redirected, { method: page.method, closestSnippet });
       }
       return result(
         policy.strictMode ? 'REJECTED_QUOTE_NOT_FOUND' : 'UNSUPPORTED_CLAIM',
-        `Claim has no direct quote, and its text is not on ${sourceUrl} word for word.`,
+        `Claim has no direct quote, and its text is not on ${sourceUrl} word for word.${redirected}`,
         { method: page.method, closestSnippet }
       );
     } catch (err) {

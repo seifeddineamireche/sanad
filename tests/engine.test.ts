@@ -320,6 +320,66 @@ describe('Wikipedia pages', () => {
   });
 });
 
+describe('sources that redirect', () => {
+  const FINAL = 'https://hoax.example/story';
+  const routes: MockRoutes = { [PAGE]: { location: FINAL }, [FINAL]: html(ENGLISH) };
+  const verdictOf = async (policy: Partial<VerificationPolicy>, options: VerifyOptions = {}, quote = GOOD_QUOTE) => {
+    const { report } = await run([claim(quote)], routes, options, policy);
+    return { ...report.claims[0]!, findings: report.policyFindings, decision: report.decision };
+  };
+
+  it('names the host that was read', async () => {
+    assert.match((await verdictOf({})).reason, /The source redirects to hoax\.example\.$/);
+    assert.match((await verdictOf({}, {}, 'a quote that is not on this page')).reason, /redirects to hoax\.example\.$/);
+  });
+
+  it('says nothing about a redirect to the same site', async () => {
+    const same: MockRoutes = { 'https://example.org/a': { location: 'https://www.example.org/b' }, 'https://www.example.org/b': html(ENGLISH) };
+    const { report } = await run([claim(GOOD_QUOTE, { sourceUrl: 'https://example.org/a' })], same);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+    assert.doesNotMatch(report.claims[0]?.reason ?? '', /redirect/);
+  });
+
+  it('applies the domain lists to the final host', async () => {
+    for (const policy of [{ blockedDomains: ['hoax.example'] }, { allowedDomains: ['news.example.org'] }]) {
+      const result = await verdictOf(policy);
+      assert.equal(result.verdict, 'REJECTED_POLICY_VIOLATION');
+      assert.match(result.reason, /redirects\. Source domain "hoax\.example"/);
+      assert.deepEqual(result.findings.map((f) => [f.ruleId, f.claimIndex]), [['domain-access', 0]]);
+      assert.equal(result.decision, 'BLOCK');
+    }
+    assert.equal((await verdictOf({ allowedDomains: ['news.example.org', 'hoax.example'] })).verdict, 'VERIFIED');
+  });
+
+  it('applies them to a cached result too', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string; finalUrl?: string }>();
+    assert.equal((await verdictOf({}, { cache })).verdict, 'VERIFIED');
+    assert.equal((await verdictOf({ blockedDomains: ['hoax.example'] }, { cache })).verdict, 'REJECTED_POLICY_VIOLATION');
+    const again = await verdictOf({}, { cache });
+    assert.equal(again.method, 'cache');
+    assert.match(again.reason, /redirects to hoax\.example/);
+  });
+
+  it('leaves them out when the rules were replaced', async () => {
+    assert.equal((await verdictOf({ blockedDomains: ['hoax.example'] }, { rules: [] })).verdict, 'VERIFIED');
+  });
+});
+
+describe('links to one Wikipedia revision', () => {
+  it('checks the revision and not the current article', async () => {
+    const url = 'https://en.wikipedia.org/w/index.php?title=Dam&oldid=987654';
+    const routes: MockRoutes = {
+      'api.php': { body: JSON.stringify({ query: { pages: { 1: { extract: 'The dam holds nine hundred million litres.' } } } }), headers: { 'content-type': 'application/json' } },
+      'oldid=987654': html('<p>The dam holds two hundred million litres.</p>')
+    };
+    const { report } = await run(
+      [claim('holds nine hundred million litres', { sourceUrl: url }), claim('holds two hundred million litres', { sourceUrl: url })],
+      routes
+    );
+    assert.deepEqual(report.claims.map((c) => c.verdict), ['REJECTED_QUOTE_NOT_FOUND', 'VERIFIED']);
+  });
+});
+
 describe('caching', () => {
   it('fetches a page once per run when several claims cite it', async () => {
     const { report, mock } = await run([claim(GOOD_QUOTE), claim('Total length 1,149 metres'), claim('opened to traffic in 1932')]);

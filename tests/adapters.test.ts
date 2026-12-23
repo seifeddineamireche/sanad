@@ -38,10 +38,20 @@ describe('parseWikipediaUrl', () => {
   });
 
   it('accepts /w/index.php?title= URLs', () => {
-    assert.deepEqual(parseWikipediaUrl('https://en.wikipedia.org/w/index.php?title=Aurora_Bridge&oldid=1'), {
+    assert.deepEqual(parseWikipediaUrl('https://en.wikipedia.org/w/index.php?title=Aurora_Bridge&action=view'), {
       host: 'en.wikipedia.org',
       title: 'Aurora Bridge'
     });
+  });
+
+  it('returns null for a link to one revision, which the API does not have', () => {
+    for (const url of [
+      'https://en.wikipedia.org/w/index.php?title=Aurora_Bridge&oldid=1',
+      'https://en.wikipedia.org/w/index.php?title=Aurora_Bridge&diff=5&oldid=4',
+      'https://en.wikipedia.org/wiki/Aurora_Bridge?oldid=1'
+    ]) {
+      assert.equal(parseWikipediaUrl(url), null, url);
+    }
   });
 
   it('returns null for other hosts, other paths and garbage', () => {

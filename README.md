@@ -197,6 +197,8 @@ Pass a `policy` in the input, or `--policy file.json` on the command line. Missi
 | `exactArabic` | `false` | Tell ى from ي and ة from ه when a quote is compared with a page. |
 | `allowOmissions` | `false` | Accept a quote that leaves out text (see below). |
 
+When a source redirects to another host, the report names that host and the two domain lists are applied to it as well, because the text comes from there. With an allowlist, a link such as `https://doi.org/...` therefore needs the publisher's domain in the list too. Hosts that are only passed on the way are not checked against the lists.
+
 ### Quotes that leave out text
 
 By default a quote such as "designed the tower ... by 1889" is rejected, because those words are not next to each other on the page. With `allowOmissions` (`--allow-omissions`) the quote is cut at `...`, `…`, `[...]` or `(...)` and it is verified when:
@@ -224,8 +226,8 @@ HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript
 
 ## Built-in sources
 
-- **Wikipedia** (including `m.` hosts and `/w/index.php?title=` URLs): read through the MediaWiki API, with the HTML page as fallback.
-- **Any other web page**: HTML is converted to text; `text/plain`, `text/markdown` and `application/json` are used as they are. Other content types, such as PDF and images, are rejected.
+- **Wikipedia** (including `m.` hosts and `/w/index.php?title=` URLs): read through the MediaWiki API, with the HTML page as fallback. A link to one revision (`oldid=`) or to a comparison (`diff=`) is read as the HTML page it points to, because the API only has the current text.
+- **Any other web page**: HTML is converted to text; `text/plain`, `text/markdown` and `application/json` are used as they are. The encoding is taken from a byte order mark, the `Content-Type` header or the `<meta>` tag of the page, in that order. Other content types, such as PDF and images, are rejected.
 
 ## Security summary
 

@@ -94,6 +94,11 @@ export interface SourceFetchResult {
   /** Plain text that a reader sees, not HTML. For an HTML page use htmlToPlainText. */
   text: string;
   method: string;
+  /**
+   * The URL that the text came from, after redirects. When its host is not the cited one, the report
+   * names it and the domain lists of the policy are applied to it too.
+   */
+  finalUrl?: string;
   fallbackText?: () => Promise<string>;
 }
 
@@ -142,8 +147,9 @@ export interface VerifyOptions {
    * `sourceUrl + '\n' + normalizeForMatch(needle)`. With `exactArabic` the text ends in
    * `'\nexactArabic'`, so that a result of the looser comparison is not reused. A quote checked
    * in parts because of `allowOmissions` has its normalized parts joined by `'\n...\n'`.
+   * `finalUrl` is set when the source redirected to another host.
    */
-  cache?: Map<string, { url: string; checkedAt: string }>;
+  cache?: Map<string, { url: string; checkedAt: string; finalUrl?: string }>;
   /** Read hits from `cache`. Default true. Verified results are written to `cache` either way. */
   useCache?: boolean;
 }

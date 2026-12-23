@@ -18,8 +18,9 @@ First release.
 - Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.
 - A line that cites several sources is split at its sentence ends, so each quote is checked against its own source and not against the first URL of the line.
 - Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
-- Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page.
-- Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
+- Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page. Links to one revision (`oldid=`) are read as that revision and not as the current article.
+- Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types. It finds the encoding in a byte order mark, the header or a `<meta>` tag.
+- When a source redirects to another host, the report names it and the domain lists are applied to it.
 - Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording. Domains can be written as `example.com`, `*.example.com` or `https://example.com`, also with letters outside ASCII, and an entry that is not a domain is reported. Banned phrases are found across line breaks, emphasis, curly quotes and Arabic letter forms.
 - An uncited number with a unit attached, such as `$50bn` or `5kg`, is flagged like any other number.
 - Risky words in Arabic and other non-Latin alphabets are matched as whole words, so "أول" is found in "الأول" but not in "الأولاد". Arabic diacritics are ignored.

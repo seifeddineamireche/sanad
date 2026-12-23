@@ -11,7 +11,8 @@ const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
 /**
  * Article host and title of a Wikipedia URL: `https://en.wikipedia.org/wiki/Page`,
  * `https://en.m.wikipedia.org/wiki/Page` or `https://en.wikipedia.org/w/index.php?title=Page`.
- * The host is always the desktop host. Returns null for any other URL.
+ * The host is always the desktop host. Returns null for any other URL, and for a link to one revision
+ * (`oldid`) or to a comparison (`diff`): the API only gives the current text, which can differ.
  */
 export function parseWikipediaUrl(rawUrl: string): { host: string; title: string } | null {
   let parsed: URL;
@@ -21,6 +22,8 @@ export function parseWikipediaUrl(rawUrl: string): { host: string; title: string
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  if (parsed.searchParams.has('oldid') || parsed.searchParams.has('diff')) return null;
 
   const lang = /^([a-z][a-z0-9-]*)\.(?:m\.)?wikipedia\.org$/i.exec(parsed.hostname)?.[1]?.toLowerCase();
   if (!lang || lang === 'www' || lang === 'm') return null;
@@ -128,13 +131,14 @@ export const htmlWebpageSourceAdapter = defineSourceAdapter({
     const response = await fetchWithRetry(url, ctx, PAGE_ACCEPT);
     const mediaType = mediaTypeOf(response.contentType);
     if (TEXT_TYPES.has(mediaType)) {
-      return { text: response.text, method: 'http_text' };
+      return { text: response.text, method: 'http_text', finalUrl: response.url };
     }
     // A server that sends no Content-Type is most often serving HTML.
     if (mediaType === '' || HTML_TYPES.has(mediaType)) {
-      return { text: htmlToPlainText(response.text), method: 'html_page' };
+      return { text: htmlToPlainText(response.text), method: 'html_page', finalUrl: response.url };
     }
-    throw new Error(`unsupported content type ${mediaType}`);
+    // The header is written by the server, so it is only repeated when it looks like a media type.
+    throw new Error(`unsupported content type${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(mediaType) ? ` ${mediaType}` : ''}`);
   }
 });
 

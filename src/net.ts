@@ -130,10 +130,17 @@ function isPrivateIPv6(groups: readonly number[]): boolean {
     if (g5 === 0xffff) return isPrivateIPv4(lastIPv4);
     return false;
   }
-  // 64:ff9b::/96, NAT64.
-  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+  // ::ffff:0:0:0/96, IPv4-translated.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
     return isPrivateIPv4(lastIPv4);
   }
+  // 64:ff9b::/96, NAT64, and 64:ff9b:1::/48, NAT64 inside one network. The second one is not refused
+  // as a whole, because behind such a NAT64 every public IPv4 site also has an address in it.
+  if (g0 === 0x64 && g1 === 0xff9b && (g2 === 1 || (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0))) {
+    return isPrivateIPv4(lastIPv4);
+  }
+  if (g0 === 0x100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64, discard-only
+  if (g0 === 0x3fff && (g1 & 0xf000) === 0) return true; // 3fff::/20, documentation
   // 2002::/16, 6to4, carries an IPv4 address in its second and third groups.
   if (g0 === 0x2002) return isPrivateIPv4(g1 * 65536 + g2);
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7, unique local
@@ -298,13 +305,43 @@ function toBytes(chunk: unknown): Uint8Array {
   throw new PermanentFetchError('response body is not a byte stream');
 }
 
+/** The encoding that a byte order mark stands for. */
+function charsetOfBom(bytes: Uint8Array): string | undefined {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
+  return undefined;
+}
+
+/** The encoding that an HTML page gives in a <meta> tag, which has to be in its first 1024 bytes. */
+function charsetOfMeta(bytes: Uint8Array): string | undefined {
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024)).replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  for (const [tag] of head.matchAll(/<meta[\s/][^>]*>/gi)) {
+    const isContentType = /\shttp-equiv\s*=\s*["']?content-type/i.test(tag);
+    const attributes = isContentType ? tag : tag.replace(/\scontent\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    const charset = /[\s;"']charset\s*=\s*["']?\s*([^\s"'/>;]+)/i.exec(attributes)?.[1];
+    // The tag could be read as ASCII, so the page is not in UTF-16, whatever it says.
+    if (charset) return /^utf-?16/i.test(charset) ? 'utf-8' : charset;
+  }
+  return undefined;
+}
+
+/** Decodes a body like a browser does: a byte order mark wins, then the header, then <meta>. */
 function decodeBytes(bytes: Uint8Array, contentType: string): string {
-  const charset = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType)?.[1];
-  if (charset) {
+  const mediaType = contentType.split(';', 1)[0]?.trim() ?? '';
+  const isHtml = mediaType === '' || /^(?:text\/html|application\/xhtml\+xml)$/i.test(mediaType);
+  const candidates = [
+    () => charsetOfBom(bytes),
+    () => /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType)?.[1],
+    () => (isHtml ? charsetOfMeta(bytes) : undefined)
+  ];
+  for (const candidate of candidates) {
+    const charset = candidate();
+    if (!charset) continue;
     try {
       return new TextDecoder(charset).decode(bytes);
     } catch {
-      // A label TextDecoder does not know; fall through to UTF-8.
+      // A label that TextDecoder does not know. Try the next one.
     }
   }
   return new TextDecoder('utf-8').decode(bytes);
@@ -353,7 +390,7 @@ function resolveRedirect(location: string, base: string): string {
   try {
     return new URL(location, base).href;
   } catch {
-    throw new PermanentFetchError(`invalid redirect location ${location}`);
+    throw new PermanentFetchError('invalid redirect location');
   }
 }
 

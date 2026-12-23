@@ -55,6 +55,19 @@ describe('isPrivateAddress', () => {
     assert.equal(isPrivateAddress('64:ff9b::808:808'), false);
   });
 
+  it('checks the other forms that embed an IPv4 address', () => {
+    for (const prefix of ['64:ff9b:1::', '::ffff:0:']) {
+      assert.equal(isPrivateAddress(`${prefix}169.254.169.254`), true, prefix);
+      assert.equal(isPrivateAddress(`${prefix}7f00:1`), true, prefix);
+      assert.equal(isPrivateAddress(`${prefix}93.184.216.34`), false, prefix);
+    }
+  });
+
+  it('flags the discard and the newer documentation range', () => {
+    for (const ip of ['100::1', '3fff::1', '3fff:fff::1']) assert.equal(isPrivateAddress(ip), true, ip);
+    for (const ip of ['100:0:0:1::1', '3ffe::1', '3fff:1000::1']) assert.equal(isPrivateAddress(ip), false, ip);
+  });
+
   it('accepts bracketed forms and zone ids', () => {
     assert.equal(isPrivateAddress('[::1]'), true);
     assert.equal(isPrivateAddress('[2606:4700:4700::1111]'), false);
@@ -274,6 +287,50 @@ describe('safeFetch', () => {
     });
     const res = await safeFetch('https://example.com/latin', makeCtx(mock.fetchImpl), '*/*');
     assert.equal(res.text, 'caf\u00E9');
+  });
+
+  describe('charset', () => {
+    // Bytes of "سد" (dam) and "é" in the encodings that pages without a charset header use.
+    const bytes = (...parts: Array<string | number[]>) =>
+      Uint8Array.from(parts.flatMap((p) => (typeof p === 'string' ? [...p].map((c) => c.charCodeAt(0)) : p)));
+    const DAM_1256 = [0xd3, 0xcf];
+    const UTF8_E = [0xc3, 0xa9];
+    const read = async (body: Uint8Array, contentType: string) => {
+      const mock = mockFetch({ 'https://example.com/c': { body, headers: contentType ? { 'content-type': contentType } : {} } });
+      return (await safeFetch('https://example.com/c', makeCtx(mock.fetchImpl))).text;
+    };
+
+    it('reads it from <meta> when the header has none', async () => {
+      for (const meta of [
+        '<meta charset=windows-1256>',
+        '<META name="x" content="y"><Meta CharSet = "windows-1256" />',
+        '<meta http-equiv="Content-Type" content="text/html; charset=windows-1256">',
+        "<meta content='text/html;charset=windows-1256' http-equiv=content-type>",
+        '<!-- <meta charset="utf-8"> --><meta charset="windows-1256">',
+        '<meta name="description" content="about charset=utf-8"><meta charset="windows-1256">'
+      ]) {
+        for (const type of ['text/html', 'application/xhtml+xml', '']) {
+          assert.match(await read(bytes(meta, DAM_1256), type), /\u0633\u062F$/, `${meta} ${type}`);
+        }
+      }
+    });
+
+    it('prefers a byte order mark to the header, and the header to <meta>', async () => {
+      assert.equal(await read(bytes([0xef, 0xbb, 0xbf], UTF8_E), 'text/html; charset=iso-8859-1'), '\u00E9');
+      assert.equal(await read(bytes([0xff, 0xfe, 0xe9, 0x00]), 'text/plain'), '\u00E9');
+      assert.equal(await read(bytes([0xfe, 0xff, 0x00, 0xe9]), 'text/html'), '\u00E9');
+      assert.match(await read(bytes('<meta charset="windows-1256">', UTF8_E), 'text/html; charset=utf-8'), /\u00E9$/);
+      assert.match(await read(bytes('<meta charset="windows-1256">', DAM_1256), 'text/html; charset=nonsense'), /\u0633\u062F$/);
+    });
+
+    it('does not look for <meta> in plain text or late in the page', async () => {
+      assert.match(await read(bytes('<meta charset="windows-1256">', UTF8_E), 'text/plain'), /\u00E9$/);
+      assert.match(await read(bytes(' '.repeat(1100), '<meta charset="windows-1256">', UTF8_E), 'text/html'), /\u00E9$/);
+    });
+
+    it('reads a page that wrongly says it is UTF-16 as utf-8', async () => {
+      assert.match(await read(bytes('<meta charset="utf-16">', UTF8_E), 'text/html'), /\u00E9$/);
+    });
   });
 
   it('falls back to utf-8 for an unknown charset', async () => {
