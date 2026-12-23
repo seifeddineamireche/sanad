@@ -10,6 +10,7 @@ First release.
 - `allowOmissions` policy option and `--allow-omissions` flag, off by default: a quote with `...`, `…` or `[...]` is verified when each part is on the page word for word, in order and close together.
 - `exactArabic` policy option and `--exact-arabic` flag, off by default: ى and ي, and ة and ه, are compared as different letters.
 - Whole-token quote matching.
+- German and Polish quotation marks (`„...“` and `„...”`), numbered links (`[[1]](url)`) and pairs of citations (`[1][2]`, the first one is used) are understood.
 - A quote that is wrapped over several lines of a paragraph is read as one quote, and a source on the line after it is found.
 - HTML entities for the letters of European languages (`&eacute;`, `&szlig;`, `&lstrok;`, `&alpha;` and so on) are decoded, and `&#128;` to `&#159;` are read as windows-1252, like a browser does.
 - Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.

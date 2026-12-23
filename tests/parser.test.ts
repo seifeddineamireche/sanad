@@ -237,6 +237,124 @@ describe('parseMarkdownClaims: hostile input', () => {
       assert.ok(performance.now() - started < 5000);
     });
   }
+
+  for (const [name, tail] of [['asterisks', '.' + '*'.repeat(100_000)], ['closing brackets', `https://c.example/${')'.repeat(100_000)}`], ['nested brackets', '[' + '[y]'.repeat(30_000)]] as const) {
+    it(`reads one long run of ${name} quickly`, () => {
+      const started = performance.now();
+      parseMarkdownClaims(`https://a.example/ https://b.example/ ${tail}`);
+      assert.ok(performance.now() - started < 5000);
+    });
+  }
+});
+
+describe('parseMarkdownClaims: which source a quote belongs to', () => {
+  const A = 'https://a.example/x';
+  const B = 'https://b.example/y';
+  const Q1 = 'the tower was built in 1889';
+  const Q2 = 'the bridge opened in 1932';
+  const DEFS = `\n\n[1]: ${A}\n[2]: ${B}\n`;
+  const pairs = (text: string) => parseMarkdownClaims(text + DEFS).map((c) => [c.quote ?? c.claim, c.sourceUrl]);
+  const BOTH = [
+    [Q1, A],
+    [Q2, B]
+  ];
+
+  const inOrder: Record<string, string> = {
+    'source first, comma': `[Page A](${A}) says "${Q1}", [Page B](${B}) says "${Q2}".`,
+    'source first, semicolon and colon': `[Page A](${A}): "${Q1}"; [Page B](${B}): "${Q2}".`,
+    'source first, Arabic': `\u0648\u0641\u0642 [\u0623](${A}) \u00AB${Q1}\u00BB\u060C \u0648[\u0628](${B}) \u00AB${Q2}\u00BB.`,
+    'dash before the source': `"${Q1}" \u2014 [Page A](${A}) "${Q2}" \u2014 [Page B](${B})`,
+    'bold citations': `"${Q1}" **[1]** "${Q2}" **[2]**`,
+    'quote and source on alternating lines': `Quote: "${Q1}"\nSource: [Page A](${A})\nQuote: "${Q2}"\nSource: [Page B](${B})`,
+    'the same in a blockquote': `> "${Q1}"\n> \u2014 [Page A](${A})\n> "${Q2}"\n> \u2014 [Page B](${B})`,
+    'second source at the start of a wrapped line': `According to [the site](${A}), "${Q1}" by Eiffel. "${Q2}" and is still in use\n([Trust](${B})).`,
+    'numbered inline links': `"${Q1}" [[1]](${A}) "${Q2}" [[2]](${B})`,
+    'citation inside the quotation marks': `"${Q1} [1]" and "${Q2} [2]"`
+  };
+  for (const [name, text] of Object.entries(inOrder)) {
+    it(name, () => assert.deepEqual(pairs(text), BOTH));
+  }
+
+  it('reads full stops between quote and citation the same way', () => {
+    for (const text of [
+      `"The tower is open." \u2014 [Page A](${A}) "The bridge is shut." \u2014 [Page B](${B})`,
+      `"The tower is open." **[1]** "The bridge is shut." **[2]**`,
+      `"The tower is open." [[1]](${A}) "The bridge is shut." [[2]](${B})`
+    ]) {
+      assert.deepEqual(pairs(text), [
+        ['The tower is open.', A],
+        ['The bridge is shut.', B]
+      ], text);
+    }
+  });
+
+  it('keeps a named citation after the last quote', () => {
+    assert.deepEqual(pairs(`[Gustave Eiffel](${A}) said it was "a very long quote" \u2014 [The Guardian](${B}).`), [['a very long quote', B]]);
+    assert.deepEqual(pairs(`As [Le Monde](${A}) is told, "a very long quote", [The Guardian](${B}) writes.`), [['a very long quote', B]]);
+  });
+
+  it('does not cut a sentence after an abbreviation or inside link text', () => {
+    for (const lead of ['Mr. Smith said', 'M. Dupont a dit', '\u062F. \u0623\u062D\u0645\u062F \u0642\u0627\u0644']) {
+      assert.deepEqual(pairs(`According to [Reuters](${A}), ${lead} "a very long quote", while [AP](${B}) disagrees.`), [['a very long quote', A]], lead);
+    }
+    assert.deepEqual(pairs(`[Jones et al. 2020](${A}) found "a very long quote", but [U.S. News](${B}) disagrees.`), [['a very long quote', A]]);
+  });
+
+  it('still cuts after a sentence that ends in a number', () => {
+    assert.deepEqual(pairs(`[Le Monde](${A}) says attendance went up from 12. The mayor "opened the gates to all" at noon, reports [The Guardian](${B}).`), [
+      ['Le Monde says attendance went up from 12.', A],
+      ['opened the gates to all', B]
+    ]);
+  });
+
+  it('reads [1][2] as two citations when both are defined, and [text][1] as a link', () => {
+    assert.deepEqual(pairs(`It says "${Q1}" [1][2].`), [[Q1, A]]);
+    assert.deepEqual(pairs(`It says "${Q2}" in [the page][2].`), [[Q2, B]]);
+    assert.deepEqual(pairs(`It says "${Q2}" in [2024][2].`), [[Q2, B]]);
+  });
+
+  it('does not take a link on some words of a quote for its source', () => {
+    assert.deepEqual(pairs(`[Page A](${A}) is about the tower. It says "it was built by [Eiffel](https://wiki.example/e) in 1889".`), [['it was built by Eiffel in 1889', A]]);
+    assert.deepEqual(pairs(`> "It was painted by [Berthe Morisot](https://wiki.example/m)."\n> \u2014 [The museum](${A})`), [['It was painted by Berthe Morisot.', A]]);
+  });
+
+  it('takes a link on the whole quote for its source', () => {
+    assert.deepEqual(pairs(`The museum says "[nine paintings on show](${A})". It then closed; "The gallery shut in March" [2].`), [
+      ['nine paintings on show', A],
+      ['The gallery shut in March', B]
+    ]);
+  });
+});
+
+describe('parseMarkdownClaims: bare URLs and quotation marks', () => {
+  const urlOf = (text: string) => parseMarkdownClaims(text)[0]?.sourceUrl;
+
+  it('strips Arabic punctuation and emphasis after a bare URL', () => {
+    for (const end of ['\u060C \u0648\u0647\u0648', '\u061B', '\u061F', '\u2026', '\u3002']) {
+      assert.equal(urlOf(`There are 40 of them (https://a.example/x)${end}`), 'https://a.example/x', end);
+      assert.equal(urlOf(`There are 40 of them https://a.example/x${end}`), 'https://a.example/x', end);
+    }
+    assert.equal(urlOf('There are 40 of them **https://a.example/x**'), 'https://a.example/x');
+    assert.equal(urlOf('There are 40 of them **https://a.example/x.**'), 'https://a.example/x');
+    assert.equal(urlOf('There are 40 of them _https://a.example/x_'), 'https://a.example/x');
+  });
+
+  it('keeps a * or a balanced ) that belongs to the URL', () => {
+    assert.equal(urlOf('It has 40 stars, [Sagittarius A*](https://wiki.example/Sagittarius_A*)'), 'https://wiki.example/Sagittarius_A*');
+    assert.equal(urlOf('It has 40 stars https://wiki.example/Sagittarius_A*'), 'https://wiki.example/Sagittarius_A*');
+    assert.equal(urlOf('It has 40 seats (https://wiki.example/Hall_(Paris)).'), 'https://wiki.example/Hall_(Paris)');
+  });
+
+  it('reads \u201E\u2026\u201C and \u201E\u2026\u201D quotes', () => {
+    const quotes = (text: string) => parseMarkdownClaims(text).map((c) => c.quote);
+    assert.deepEqual(quotes('Er sagte: \u201EDer Turm ist offen\u201C (https://a.example/x)'), ['Der Turm ist offen']);
+    assert.deepEqual(quotes('Gazeta pisze: \u201Erzeka wyla\u0142a\u201D https://a.example/x'), ['rzeka wyla\u0142a']);
+    assert.deepEqual(quotes('Er sagte: \u201EDer Turm\nist offen\u201C (https://a.example/x)'), ['Der Turm ist offen']);
+    assert.deepEqual(quotes('Gazeta: \u201Erzeka wyla\u0142a\u201D i Guardian \u201Cthe barrier was closed\u201D https://a.example/x'), [
+      'rzeka wyla\u0142a',
+      'the barrier was closed'
+    ]);
+  });
 });
 
 describe('parseMarkdownClaims: wrapped lines', () => {
@@ -302,6 +420,24 @@ describe('parseMarkdownClaims: wrapped lines', () => {
       const quotes = parseMarkdownClaims(`It was "designed and${between}${second}`).map((c) => c.quote);
       assert.ok(!quotes.includes('designed and built in 1889'), JSON.stringify(between));
     }
+  });
+
+  it('does not let a quote without a source hide the numbers on the next lines', () => {
+    assert.deepEqual(pairs('It is "a wonderful place to visit"\nHeight: 500 metres\nVisitors: 90 million'), [
+      ['a wonderful place to visit', undefined],
+      ['Height: 500 metres', undefined],
+      ['Visitors: 90 million', undefined]
+    ]);
+    assert.deepEqual(pairs('It has "the finest garden in the valley" in\nGermany which is described at\n[the site](https://a.example/).'), [
+      ['the finest garden in the valley', 'https://a.example/']
+    ]);
+  });
+
+  it('does not merge lines that start with a lowercase name and cite their own source', () => {
+    assert.deepEqual(pairs('macOS has 40 apps, see [Mac](https://a.example/)\niPhone has 50 apps, see [phone](https://b.example/)'), [
+      ['macOS has 40 apps, see Mac', 'https://a.example/'],
+      ['iPhone has 50 apps, see phone', 'https://b.example/']
+    ]);
   });
 
   it('does not join on an inch mark or on an opening quote that never closes', () => {
