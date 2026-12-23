@@ -210,12 +210,13 @@ The reason in the report then says that the quote was found in parts. sanad does
 Both the page and the quote are normalized before comparing, so cosmetic differences do not cause a miss:
 
 1. Unicode NFKC, then lower case.
-2. Citation markers such as `[12]`, `[a]`, `[note 3]` and `[citation needed]` are removed.
-3. Arabic is folded: tatweel and the diacritics (U+064B to U+065F, U+0670) are removed; the alef forms أ إ آ ٱ become ا; ى becomes ي; ة becomes ه; Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9) become 0 to 9.
-4. Everything that is not a letter or a number is a separator.
-5. Tokens are joined with single spaces.
+2. Citation markers such as `[12]`, `[a]`, `[note 3]` and `[citation needed]` are removed. A year on its own, as in `[2019] UKSC 41`, is kept, and `[T]he` is read as `The`. A range in brackets such as `[2, 45]` looks like a marker and is removed too.
+3. Arabic is folded: tatweel, the diacritics and the Quranic marks are removed; the alef forms أ إ آ ٱ become ا; ى becomes ي; ة becomes ه; Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9) become 0 to 9. Hebrew points are removed as well.
+4. Numbers are kept whole: `1,200,000`, `1 200 000` and `1200000` are the same number, and `200,000`, `3.5`, `-5` and `10^6` are different from `1,200,000`, `3-5`, `5` and `106`. A `%` or currency sign next to a number, and `<`, `>`, `≤`, `≥` or `≠` before one, count as words.
+5. Every other character that is not a letter or a number is a separator. In scripts that are written without spaces, such as Chinese, Japanese and Thai, every letter is a word.
+6. The words are joined with single spaces.
 
-A quote matches only as whole tokens, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison. For example "على" (on) and "علي" (Ali) are the same word by default, because many pages write one for the other. With `exactArabic` (`--exact-arabic`) ى and ي, and ة and ه, stay different letters; diacritics, tatweel and the alef forms are still folded.
+A quote matches only as whole words, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison. For example "على" (on) and "علي" (Ali) are the same word by default, because many pages write one for the other. With `exactArabic` (`--exact-arabic`) ى and ي, and ة and ه, stay different letters; diacritics, tatweel and the alef forms are still folded.
 
 HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<svg>` and footnote markers (Wikipedia citations, and a `<sup>` that only links to a note) are dropped, block elements become line breaks, and entities are decoded. An exponent is written with `^`, so 10<sup>6</sup> is `10^6` and not `106`.
 

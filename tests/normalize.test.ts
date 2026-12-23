@@ -60,6 +60,63 @@ describe('normalizeForMatch', () => {
   });
 });
 
+describe('what counts as the same text', () => {
+  const on = (page: string, quote: string) => containsQuote(normalizeForMatch(page), normalizeForMatch(quote));
+  const same: Array<[string, string]> = [
+    ['about 1,200,000 people live here', '1,200,000 people live'],
+    ['about 1\u202F200\u202F000 people live here', '1 200 000 people live'],
+    ["about 1'200'000 people live here", '1,200,000 people live'],
+    ['\u0646\u062D\u0648 \u0661\u066C\u0662\u0660\u0660 \u0634\u062E\u0635', '1,200 \u0634\u062E\u0635'],
+    ['It opened in 1932, 200 people came', 'opened in 1932, 200 people'],
+    ['reached \u22125% in May', 'reached -5% in May'],
+    ['reached \u20135% in May', 'reached -5% in May'],
+    ['open 1887\u20131889 only', 'open 1887-1889 only'],
+    ['covid-19 cases rose', 'COVID 19 cases rose'],
+    ['> The bridge was built\n> by the city in 1932', 'The bridge was built by the city in 1932'],
+    ['where $p < 0.05$ holds', 'p < 0.05'],
+    ['a price of \u20AC 50 million', '\u20AC50 million'],
+    ['a price of $50 million', '50 million'],
+    ['held 10^6 cells', 'held 10\u2076 cells'],
+    ['held 10^-6 grams', 'held 10\u207B\u2076 grams'],
+    ['short-term memory [13] and gated [7] networks', 'short-term memory and gated networks'],
+    ['founded in 1820 [citation needed] by settlers', 'founded in 1820 by settlers'],
+    ['The court held that it was void', '[T]he court held'],
+    ['\u05D1\u05B0\u05BC\u05E8\u05B5\u05D0\u05E9\u05B4\u05C1\u05D9\u05EA \u05D1\u05E8\u05D0', '\u05D1\u05E8\u05D0\u05E9\u05D9\u05EA \u05D1\u05E8\u05D0'],
+    ['1\uFE0F\u20E3 more thing', '1 more thing'],
+    ['\u6771\u4EAC\u30BF\u30EF\u30FC\u306F1958\u5E74\u306B\u5B8C\u6210\u3057\u305F\u96FB\u6CE2\u5854\u3067\u3042\u308B', '1958\u5E74\u306B\u5B8C\u6210\u3057\u305F\u96FB\u6CE2\u5854'],
+    ['\u8FD9\u662F\u4E16\u754C\u4E0A\n\u6700\u957F\u7684\u6865', '\u4E16\u754C\u4E0A\u6700\u957F\u7684\u6865'],
+    ['\u0E2B\u0E2D\u0E19\u0E35\u0E49\u0E2A\u0E39\u0E07\u0E21\u0E32\u0E01', '\u0E19\u0E35\u0E49\u0E2A\u0E39\u0E07']
+  ];
+  const different: Array<[string, string]> = [
+    ['about 1,200,000 people live here', '200,000 people live'],
+    ['about 1 200 000 people live here', '200 000 people live'],
+    ["about 1'200'000 people live here", "200'000 people live"],
+    ['between 3-5% of them', '3.5% of them'],
+    ['fell to 3.25 percent', 'fell to 3'],
+    ['was 0.5 percent', '5 percent'],
+    ['reached -12 degrees', 'reached 12 degrees'],
+    ['now -12 degrees', '12 degrees'],
+    ['p < 0.05 here', 'p > 0.05 here'],
+    ['costs \u00A3900 now', 'costs \u20AC900 now'],
+    ['rose 12% in May', 'rose 12 in May'],
+    ['held 10^6 cells', '6 cells'],
+    ['held 10^6 cells', 'held 106 cells'],
+    ['held 10^-6 grams', 'held 10^6 grams'],
+    ['[2019] UKSC 41 was decided', '[2018] UKSC 41 was decided'],
+    ['\u092F\u0939 \u0926\u093E\u0928 \u092C\u0921\u093C\u093E \u0939\u0948', '\u092F\u0939 \u0926\u093F\u0928 \u092C\u0921\u093C\u093E \u0939\u0948'],
+    ['\u0E40\u0E2A\u0E37\u0E2D\u0E2A\u0E2D\u0E07\u0E15\u0E31\u0E27', '\u0E40\u0E2A\u0E37\u0E49\u0E2D\u0E2A\u0E2D\u0E07\u0E15\u0E31\u0E27'],
+    ['\u6771\u4EAC\u306F1958\u5E74\u306B\u5B8C\u6210', '958\u5E74\u306B\u5B8C\u6210']
+  ];
+  for (const [page, quote] of same) it(`finds ${JSON.stringify(quote)} on ${JSON.stringify(page)}`, () => assert.equal(on(page, quote), true));
+  for (const [page, quote] of different) it(`does not find ${JSON.stringify(quote)} on ${JSON.stringify(page)}`, () => assert.equal(on(page, quote), false));
+
+  it('gives the same result when it is applied twice', () => {
+    for (const [page, quote] of [...same, ...different]) {
+      for (const text of [page, quote]) assert.equal(normalizeForMatch(normalizeForMatch(text)), normalizeForMatch(text), text);
+    }
+  });
+});
+
 describe('containsQuote', () => {
   const page = normalizeForMatch('The category list includes a cat, a concat helper and 1932.');
 
@@ -234,8 +291,9 @@ describe('hostile pages', () => {
     });
   }
 
-  it('normalizes a long run of combining marks quickly', () => {
-    for (const unit of ['\u0301\u0316', '\u064E\u0651\u064B', '\uFF9E\u0301']) {
+  it('normalizes long repetitions and runs of combining marks quickly', () => {
+    for (const unit of ['1 ', '1,', '123 ', '123,', '-', '- 1', '> ', '1 %', '$', '\u4E00', '1.', '1^', '[a]',
+      '\u0301\u0316', '\u064E\u0651\u064B', '\uFF9E\u0301']) {
       const text = `a${unit.repeat(SIZE / unit.length)}`;
       const started = performance.now();
       normalizeForMatch(text);

@@ -32,14 +32,50 @@ export const DEFAULT_RISKY_WORDS = [
 const INVISIBLE_RX = /[\u00AD\u061C\u200B-\u200F\u2060\uFEFF]/g;
 
 // Citation markers such as [12], [12, 13], [a], [note 3], [citation needed]. The digit class
-// also takes Arabic-Indic digits, because Arabic pages often number markers that way.
+// also takes Arabic-Indic digits, because Arabic pages often number markers that way. A year on
+// its own, as in "[2019] UKSC 41", is text.
 const CITATION_MARKER_RX =
-  /\[(?:[0-9\u0660-\u0669\u06F0-\u06F9]+(?:\s*[,\u2013-]\s*[0-9\u0660-\u0669\u06F0-\u06F9]+)*|[a-z]|(?:note|nb)\s*\d+|[a-z][a-z ]{0,30} needed|بحاجة لمصدر)\]/gu;
+  /\[(?!(?:1[5-9]|20)\d\d\])(?:[0-9\u0660-\u0669\u06F0-\u06F9]+(?:\s*[,\u2013-]\s*[0-9\u0660-\u0669\u06F0-\u06F9]+)*|[a-z]|(?:note|nb)\s*\d+|[a-z][a-z ]{0,30} needed|بحاجة لمصدر)\]/gu;
 
-const ARABIC_MARKS_RX = /[\u0640\u064B-\u065F\u0670]/g;
+// The capital that an editor changed at the start of a quote: "[T]he court held".
+const EDITED_LETTER_RX = /(?<![\p{L}\p{N}])\[(\p{L}{1,2})\](?=\p{L})/gu;
+
+// Tatweel, vowel signs and Quranic marks.
+const ARABIC_MARKS_RX =
+  /[\u0640\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\u08D3-\u08E1\u08E3-\u08FF]/g;
+// Hebrew points and accents, variation selectors and the keycap mark. Like Arabic vowel signs they
+// can be left out of the same word. Marks of other scripts, such as Hindi vowels, make other words.
+const OPTIONAL_MARKS_RX = /[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\uFE00-\uFE0F\u20E3]/g;
 const ARABIC_ALEF_RX = /[\u0622\u0623\u0625\u0671]/g;
 const ARABIC_NUMERAL_RX = /[\u0660-\u0669\u06F0-\u06F9\u066A-\u066C]/g;
-const TOKEN_SPLIT_RX = /[^\p{L}\p{N}]+/u;
+
+// Scripts that are written without spaces: a word there has no visible boundary.
+const UNSPACED_LETTER =
+  '(?=\\p{L})[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}]';
+const UNSPACED_SCRIPT_RX = new RegExp(UNSPACED_LETTER, 'u');
+
+// Groups of three digits, as in 1,200,000 or 1 200 000 or 1'200'000.
+const DIGIT_GROUPS_RX = /(?<![\d.,]|\d[ '\u2019])\d{1,3}(?:([ ,'\u2019])\d{3}(?:\1\d{3})*)(?!\d)/g;
+// The ">" marks of a quoted Markdown or plain text line, which are not "greater than".
+const LINE_QUOTE_MARKS_RX = /^[ \t]*>[ \t>]*/gm;
+const SUPERSCRIPT_RX = /(?<=\d)(?=[\u00B2\u00B3\u00B9\u2070\u2074-\u2079\u207B])/g;
+const EXPONENT_MINUS_RX = /(?<=\d\^)[\u2212\u2013]/g;
+// A minus sign belongs to the number after it when it does not join two words or numbers.
+const MINUS_RX = /(?<=^|[\s([{<>=\u2264\u2265\u2260~:;,"'\u201C\u00AB/|])[\u2212\u2013-](?=[.,]?\d)/g;
+
+const TOKEN_RX = new RegExp(
+  [
+    // One letter of a script without spaces.
+    `${UNSPACED_LETTER}\\p{M}*`,
+    // A word or a number. 3.5, 10^6 and -5 are one token.
+    `(?:(?<![\\p{L}\\p{N}\\p{M}])-(?=[.,]?\\d))?(?:(?!${UNSPACED_LETTER})[\\p{L}\\p{N}]\\p{M}*|(?<=\\d)[.,^](?=\\d)|(?<=\\d\\^)-(?=\\d))+`,
+    // Signs that change what a number says: 5%, $5, 5 €, < 5.
+    '(?<=\\d ?)%',
+    '\\p{Sc}(?= ?\\d)|(?<=\\d ?)(?!\\$)\\p{Sc}',
+    '(?<![-=])[<>\\u2264\\u2265\\u2260](?= ?[-.]?\\d)'
+  ].join('|'),
+  'gu'
+);
 
 // Sorting one long run of combining marks takes quadratic time in normalize(), so a run is cut at 30
 // marks, the limit of the Unicode stream-safe text format. The two halfwidth katakana voicing marks
@@ -75,17 +111,23 @@ function foldArabic(text: string, exact: boolean): string {
 
 /**
  * The form used for matching a quote against a page: NFKC, lowercase, citation markers
- * removed, Arabic folded, then the letter and number tokens joined by single spaces.
+ * removed, Arabic folded, then the words and numbers joined by single spaces. A number keeps its
+ * sign, decimals and exponent, and the %, currency or comparison sign next to it is a token.
  */
 export function normalizeForMatch(text: string, options: MatchOptions = {}): string {
-  const prepared = toNfkc(String(text ?? ''))
+  const prepared = toNfkc(String(text ?? '').replace(SUPERSCRIPT_RX, '^'))
     .toLowerCase()
     .replace(INVISIBLE_RX, '')
+    .replace(OPTIONAL_MARKS_RX, '')
+    .replace(EDITED_LETTER_RX, '$1')
     .replace(CITATION_MARKER_RX, ' ');
-  return foldArabic(prepared, options.exactArabic ?? false)
-    .split(TOKEN_SPLIT_RX)
-    .filter((token) => token.length > 0)
-    .join(' ');
+  const tokens = foldArabic(prepared, options.exactArabic ?? false)
+    .replace(LINE_QUOTE_MARKS_RX, ' ')
+    .replace(DIGIT_GROUPS_RX, (digits) => digits.replace(/\D/g, ''))
+    .replace(EXPONENT_MINUS_RX, '-')
+    .replace(MINUS_RX, '-')
+    .match(TOKEN_RX);
+  return (tokens ?? []).join(' ');
 }
 
 /**
@@ -195,9 +237,6 @@ export function extractNumbers(text: string): string[] {
   return [...new Set(matches)];
 }
 
-// Scripts that are written without spaces: a word there has no visible boundary.
-const UNSPACED_SCRIPT_RX =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 // Arabic writes "and", "the", "for" and the possessive endings as part of the word, so "أول" also
 // has to be found in "الأول", "وأول" and "أولها", but not in "الأولاد" (the children).
 const ARABIC_PREFIX = '[\u0648\u0641]?(?:[\u0628\u0643\u0644]?\u0627\u0644|\u0644\u0644|[\u0628\u0643\u0644])?';
@@ -234,7 +273,7 @@ const STOPWORDS = new Set([
 function snippetTokens(text: string): string[] {
   return normalizeForMatch(text)
     .split(' ')
-    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+    .filter((t) => (t.length >= 3 || UNSPACED_SCRIPT_RX.test(t)) && !STOPWORDS.has(t));
 }
 
 /**
