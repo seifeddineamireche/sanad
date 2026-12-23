@@ -1,4 +1,5 @@
-import { extractDomain, extractNumbers, extractRiskyWords } from './normalize.js';
+import { hostOf, isInDomain, parseDomainEntry } from './domains.js';
+import { extractNumbers, extractRiskyWords, foldPhrase } from './normalize.js';
 import {
   definePolicyRule,
   type ClaimInput,
@@ -21,13 +22,15 @@ export const bannedPhrasesPolicyRule = definePolicyRule({
       corpusItems.push({ text: `${c.claim} ${c.quote ?? ''}`, claimIndex: idx });
     });
 
+    const phrases = policy.bannedPhrases.map((rule) => ({ rule, folded: foldPhrase(rule.phrase) }));
     const reported = new Set<string>();
     for (const item of corpusItems) {
       const lower = item.text.toLowerCase();
-      for (const rule of policy.bannedPhrases) {
+      const folded = foldPhrase(item.text, true);
+      for (const { rule, folded: foldedNeedle } of phrases) {
         const needle = rule.phrase.trim().toLowerCase();
         if (!needle) continue;
-        if (lower.includes(needle)) {
+        if (lower.includes(needle) || (foldedNeedle && folded.includes(foldedNeedle))) {
           const dedupeKey = `${needle}:${item.claimIndex ?? 'global'}`;
           if (reported.has(dedupeKey)) continue;
           reported.add(dedupeKey);
@@ -51,20 +54,37 @@ export const domainAccessPolicyRule = definePolicyRule({
   description: 'Enforces approved source domains and blocks untrusted domains on every cited URL.',
   evaluate(input: { text?: string; claims: ClaimInput[] }, policy: VerificationPolicy): PolicyFinding[] {
     const findings: PolicyFinding[] = [];
-    const allowed = policy.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
-    const blocked = policy.blockedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+    // An entry that cannot be read protects nothing, so it is reported and not skipped.
+    const readList = (name: 'allowedDomains' | 'blockedDomains'): string[] => {
+      const domains: string[] = [];
+      for (const entry of policy[name]) {
+        if (!entry.trim()) continue;
+        const domain = parseDomainEntry(entry);
+        if (domain) {
+          domains.push(domain);
+        } else {
+          findings.push({
+            ruleId: 'domain-access',
+            severity: 'error',
+            message: `"${entry}" in ${name} is not a domain name.`
+          });
+        }
+      }
+      return domains;
+    };
+    const allowed = readList('allowedDomains');
+    const blocked = readList('blockedDomains');
+    // A list with only empty entries allows nothing. It does not turn the allowlist off.
+    const hasAllowlist = policy.allowedDomains.length > 0;
 
-    if (allowed.length === 0 && blocked.length === 0) return findings;
-
-    const matchesDomain = (host: string, pattern: string) =>
-      host === pattern || host.endsWith(`.${pattern}`);
+    if (!hasAllowlist && blocked.length === 0) return findings;
 
     input.claims.forEach((claim, idx) => {
       if (!claim.sourceUrl) return;
-      const host = extractDomain(claim.sourceUrl);
+      const host = hostOf(claim.sourceUrl);
       if (!host) return;
 
-      if (blocked.some((b) => matchesDomain(host, b))) {
+      if (blocked.some((b) => isInDomain(host, b))) {
         findings.push({
           ruleId: 'domain-access',
           severity: 'error',
@@ -73,12 +93,12 @@ export const domainAccessPolicyRule = definePolicyRule({
         });
       }
 
-      if (allowed.length > 0 && !allowed.some((a) => matchesDomain(host, a))) {
+      if (hasAllowlist && !allowed.some((a) => isInDomain(host, a))) {
         findings.push({
           ruleId: 'domain-access',
           severity: 'error',
           claimIndex: idx,
-          message: `Source domain "${host}" is not in the policy allowlist (${allowed.join(', ')}).`
+          message: `Source domain "${host}" is not in the policy allowlist (${policy.allowedDomains.join(', ')}).`
         });
       }
     });

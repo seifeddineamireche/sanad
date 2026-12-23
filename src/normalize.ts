@@ -178,6 +178,32 @@ export function containsQuoteParts(normalizedPage: string, normalizedParts: stri
   return true;
 }
 
+// A run of Markdown emphasis or code marks, with the characters around it.
+const EMPHASIS_RUN_RX = /(?<=(.?))[*_`]+(?=(.?))/gsu;
+
+/**
+ * A text or a banned phrase with everything folded that does not change what a reader sees: letter
+ * case, line breaks, curly quotes, invisible characters, Arabic marks and letter forms. Unlike
+ * normalizeForMatch it keeps punctuation, so that "C++" is not "C". With `markdown` the emphasis
+ * marks at the edges of words are removed too, which is for the text and not for the phrase.
+ */
+export function foldPhrase(text: string, markdown = false): string {
+  let folded = toNfkc(String(text ?? '')).toLowerCase().replace(INVISIBLE_RX, '');
+  if (markdown) {
+    folded = folded
+      .replace(LINE_QUOTE_MARKS_RX, ' ')
+      .replace(EMPHASIS_RUN_RX, (run: string, before: string, after: string) =>
+        /[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after) ? run : ''
+      );
+  }
+  return foldArabic(folded, false)
+    .replace(/[\u2018\u2019\u201B\u02BC]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB]/g, '"')
+    .replace(/[\u2010\u2011]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function normalizeSpaces(input: string): string {
   return toNfkc(String(input || ''))
     .replace(/\s+/g, ' ')
@@ -231,9 +257,14 @@ export function extractDomain(rawUrl: string): string | null {
   }
 }
 
+// A number may have a unit attached, as in $50bn, 5kg or 40x. These are not figures: ordinals (1st,
+// 20th, 12ème), names such as 3D, 5G, 4K and 2FA, and digits inside a word or a code (1Password, 3f2a9).
+const NUMBER_RX =
+  /(?<![a-zA-Z0-9.])(?!(?<!\p{Sc} ?)\d(?:D|G|K|FA)(?![\p{L}\p{N}]))\d+(?:\.\d+)?%?(?!\d|(?:st|nd|rd|th|e|er|re|ère|eme|ème)(?!\p{L})|[a-zA-Z]+\d|(?!(?:m|b|tr)illion)[a-zA-Z]{5})/gu;
+
 export function extractNumbers(text: string): string[] {
   const cleaned = mapArabicNumerals(String(text || '')).replace(/(\d),(?=\d{3}\b)/g, '$1');
-  const matches = cleaned.match(/(?<![a-zA-Z0-9.])\d+(?:\.\d+)?%?(?![a-zA-Z0-9])/g) ?? [];
+  const matches = cleaned.match(NUMBER_RX) ?? [];
   return [...new Set(matches)];
 }
 

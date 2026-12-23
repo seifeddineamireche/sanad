@@ -20,7 +20,8 @@ First release.
 - Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
 - Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page.
 - Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
-- Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording.
+- Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording. Domains can be written as `example.com`, `*.example.com` or `https://example.com`, also with letters outside ASCII, and an entry that is not a domain is reported. Banned phrases are found across line breaks, emphasis, curly quotes and Arabic letter forms.
+- An uncited number with a unit attached, such as `$50bn` or `5kg`, is flagged like any other number.
 - Risky words in Arabic and other non-Latin alphabets are matched as whole words, so "أول" is found in "الأول" but not in "الأولاد". Arabic diacritics are ignored.
 - GitHub Action (`action.yml`) that builds sanad from source and checks files in a workflow.
 - Zero runtime dependencies. Node.js 20 or later.

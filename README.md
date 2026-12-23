@@ -134,7 +134,7 @@ Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ 
 - Reference definitions (`[1]: https://...`) and footnotes (`[^1]: https://...`) are collected and are not claims.
 - Text is read line by line. A wrapped line is joined to the one before it when a quote is still open, when it starts with a lowercase letter, when it only names the source, or when one of the two has a quote and the other its source. A line that makes a claim of its own stays apart. Lines are never joined across paragraphs, list items, table rows or headings.
 - The URL of a line is taken, in this order, from an inline link, from a reference or footnote call (`[1]`, `[^1]`), or from a bare URL. Trailing `.,;:!?)` is stripped. Images are not sources, and neither is a link on some of the words of a quote when the text names another source. `[1][2]` is two citations; the first one is used.
-- Each quoted span of 10 characters or more, in `"..."`, `“...”`, `„...“` or `«...»`, becomes its own claim and gets the URL of its line. A line without a quote becomes one claim if it has a URL, a number or a risky word.
+- Each quoted span of 10 characters or more, in `"..."`, `“...”`, `„...“` or `«...»`, becomes its own claim and gets the URL of its line. A line without a quote becomes one claim if it has a URL, a number or a risky word. A number can have a unit attached (`$50bn`, `5kg`); ordinals such as `20th` and names such as `5G` or `3D` are not numbers.
 - A line that cites more than one URL is split at its sentence ends, and each part is read as if it were a line of its own. A sentence without a URL goes with the next sentence that has one. When one part has several quotes and several URLs, a citation right after a quote belongs to that quote.
 - Text next to a quote is not checked: in a line that has a quote, only the quote is.
 
@@ -188,9 +188,9 @@ Pass a `policy` in the input, or `--policy file.json` on the command line. Missi
 | `strictMode` | `true` | In strict mode a claim with no source, or with no direct quote and a text that is not on the page word for word, is rejected. When false it is reported as unsupported (WARN). Uncited numbers are an error in strict mode and a warning otherwise. |
 | `requireCitationsForNumbers` | `true` | A claim with a number and no source URL is flagged. |
 | `minQuoteLength` | `12` | Smallest needle, counted in normalized characters without spaces. |
-| `allowedDomains` | `[]` | If not empty, only these domains (and their subdomains) may be cited. |
-| `blockedDomains` | `[]` | These domains (and their subdomains) may not be cited. |
-| `bannedPhrases` | `[]` | `{ phrase, reason }` entries; a phrase found in the text or a claim is an error. |
+| `allowedDomains` | `[]` | If not empty, only these domains (and their subdomains) may be cited. `*.example.com` and `https://example.com` mean the same as `example.com`. An entry that is not a domain is an error. |
+| `blockedDomains` | `[]` | These domains (and their subdomains) may not be cited. Written like `allowedDomains`. |
+| `bannedPhrases` | `[]` | `{ phrase, reason }` entries; a phrase found in the text or a claim is an error. Letter case, line breaks, Markdown emphasis, curly quotes and Arabic letter forms make no difference. A phrase is also found inside a longer word. |
 | `riskyWords` | built-in list | Absolute words such as "never" or "only"; an uncited claim containing one gets a warning. |
 | `exactArabic` | `false` | Tell ى from ي and ة from ه when a quote is compared with a page. |
 | `allowOmissions` | `false` | Accept a quote that leaves out text (see below). |
