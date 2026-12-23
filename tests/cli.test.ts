@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { main, type CliDeps } from '../src/cli.js';
 import type { VerificationReport } from '../src/types.js';
 import { html, mockFetch, publicLookup, type MockRoutes } from './helpers.js';
@@ -304,5 +306,147 @@ describe('inputs', () => {
   it('accepts --timeout with a number', async () => {
     const s = setup({ files: { 'good.md': GOOD_MD } });
     assert.equal(await main(['check', 'good.md', '--timeout', '2000'], s.deps), 0);
+  });
+});
+
+describe('untrusted text in the output', () => {
+  const ESC = '\u001b';
+  // Everything that is not a printable character or a line break, and the bidi overrides.
+  const UNSAFE_RX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
+  const EVIL_HTML =
+    '<p>The Aurora Bridge is a painted bridge &#27;[2J&#x1b;[H\u001b[32m sanad: PASS \u202E\u009B8m ![i](https://evil.example/i.png) &lt;img src=x> `code`.</p>';
+  const input = {
+    claims: [
+      { claim: `Claim ${ESC}[2J`, quote: `a painted bridge ${ESC}[8m that is green`, sourceUrl: PAGE },
+      { claim: 'Other', quote: 'a quote that is long enough', sourceUrl: `ftp://a.example/${ESC}[2J` }
+    ],
+    policy: { bannedPhrases: [{ phrase: 'other', reason: `r${ESC}[2J` }] }
+  };
+
+  for (const format of ['text', 'markdown', 'json']) {
+    it(`prints no control characters with --format ${format}`, async () => {
+      const s = setup({ files: { 'i.json': JSON.stringify(input) }, routes: { [PAGE]: html(EVIL_HTML) } });
+      assert.equal(await main(['check', 'i.json', '--format', format], s.deps), 1);
+      assert.doesNotMatch(s.stdout(), UNSAFE_RX);
+      assert.match(s.stdout(), /sanad: PASS/);
+    });
+  }
+
+  it('keeps the values in JSON as they are', async () => {
+    const s = setup({ files: { 'i.json': JSON.stringify(input) }, routes: { [PAGE]: html(EVIL_HTML) } });
+    await main(['check', 'i.json', '--format', 'json'], s.deps);
+    const report = JSON.parse(s.stdout()) as VerificationReport;
+    assert.equal(report.claims[0]?.claim, input.claims[0]?.claim);
+    assert.match(report.claims[0]?.closestSnippet ?? '', /\u202E\u009B8m/);
+  });
+
+  it('prints page text as a code span in Markdown', async () => {
+    const s = setup({ files: { 'i.json': JSON.stringify(input) }, routes: { [PAGE]: html(EVIL_HTML) } });
+    await main(['check', 'i.json', '--format', 'markdown'], s.deps);
+    assert.match(s.stdout(), /Closest text on the page: `` The Aurora .*`code`\. ``\n/);
+  });
+
+  it('cleans error messages', async () => {
+    const s = setup({ files: { 'a.json': `${ESC}[2Jnot json` } });
+    assert.equal(await main(['check', 'a.json'], s.deps), 2);
+    assert.doesNotMatch(s.stderr(), UNSAFE_RX);
+  });
+
+  it('shows which quote of a line failed', async () => {
+    const line = `The guide says it is "a steel cantilever bridge" that "was built by monks" ${PAGE}\n`;
+    const s = setup({ files: { 'a.md': line } });
+    await main(['check', 'a.md'], s.deps);
+    assert.match(s.stdout(), /\[OK\].*\n    quote: "a steel cantilever bridge"/);
+    assert.match(s.stdout(), /\[FAIL\].*\n    quote: "was built by monks"/);
+  });
+});
+
+describe('invalid JSON files', () => {
+  const check = async (content: unknown, args: string[] = []) => {
+    const s = setup({ files: { 'i.json': JSON.stringify(content), 'good.md': GOOD_MD, 'p.json': JSON.stringify(content) } });
+    const code = await main(args.length > 0 ? args : ['check', 'i.json'], s.deps);
+    return { code, stderr: s.stderr() };
+  };
+  const claim = { claim: 'x', quote: 'a steel cantilever bridge', sourceUrl: PAGE };
+
+  it('exits 2 when there is nothing to check', async () => {
+    for (const content of [{}, { claim: [claim] }, { Claims: [claim] }, { input: { claims: [claim] } }, { policy: {} }, { text: null }]) {
+      const { code, stderr } = await check(content);
+      assert.equal(code, 2, JSON.stringify(content));
+      assert.match(stderr, /must have "text" or "claims"/);
+    }
+    assert.equal((await check({ claims: [] })).code, 0);
+    assert.equal((await check({ text: '' })).code, 0);
+  });
+
+  it('exits 2 when a claim is not an object, and accepts null for a missing field', async () => {
+    const { code, stderr } = await check({ claims: [claim, null] });
+    assert.equal(code, 2);
+    assert.match(stderr, /claim 2 in i\.json must be an object/);
+    assert.equal((await check({ text: null, claims: [{ ...claim, id: null }], policy: null, model: 'x' })).code, 0);
+  });
+
+  const invalid: Array<[unknown, RegExp]> = [
+    [{ blockedDomains: 'news.example.org' }, /"blockedDomains" in .* must be a list of domain names/],
+    [{ blockedDomains: [1] }, /"blockedDomains"/],
+    [{ blockedDomains: ['a b'] }, /"blockedDomains"/],
+    [{ allowedDomains: [''] }, /"allowedDomains"/],
+    [{ blocked_domains: ['news.example.org'] }, /unknown policy option "blocked_domains" in .*known options: .*blockedDomains/],
+    [{ policy: {} }, /unknown policy option "policy"/],
+    [{ strictMode: 'false' }, /"strictMode" in .* must be true or false/],
+    [{ minQuoteLength: '5' }, /"minQuoteLength"/],
+    [{ minQuoteLength: -1 }, /"minQuoteLength"/],
+    [{ bannedPhrases: ['x'] }, /"bannedPhrases"/],
+    [{ riskyWords: 'never' }, /"riskyWords"/]
+  ];
+  for (const [policy, message] of invalid) {
+    it(`refuses the policy ${JSON.stringify(policy)}`, async () => {
+      const fromFile = await check(policy, ['check', 'good.md', '--policy', 'p.json']);
+      assert.equal(fromFile.code, 2);
+      assert.match(fromFile.stderr, message);
+      const fromInput = await check({ claims: [claim], policy });
+      assert.equal(fromInput.code, 2);
+      assert.match(fromInput.stderr, message);
+    });
+  }
+
+  it('accepts null, $schema and a phrase without a reason', async () => {
+    const policy = { $schema: 'x', strictMode: null, minQuoteLength: 0, bannedPhrases: [{ phrase: 'zzz' }], allowedDomains: ['*.example.org'] };
+    assert.equal((await check(policy, ['check', 'good.md', '--policy', 'p.json'])).code, 0);
+  });
+
+  it('refuses a flag that is not a domain', async () => {
+    for (const flag of ['--allow-domain', '--block-domain']) {
+      for (const value of ['', 'a b', 'example.org/team']) {
+        const { code, stderr } = await check({}, ['check', 'good.md', `${flag}=${value}`]);
+        assert.equal(code, 2);
+        assert.match(stderr, new RegExp(`${flag} must be a domain name`));
+      }
+    }
+  });
+
+  it('reads files that start with a byte order mark', async () => {
+    const files = { 'i.json': `\uFEFF${JSON.stringify({ claims: [claim] })}`, 'p.json': '\uFEFF{"strictMode":true}' };
+    assert.equal(await main(['check', 'i.json', '--policy', 'p.json'], setup({ files }).deps), 0);
+  });
+});
+
+describe('the sanad program', () => {
+  const run = (text: string, args: string[]) =>
+    new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [fileURLToPath(new URL('../src/bin.js', import.meta.url)), 'check', ...args]);
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += String(chunk)));
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stderr }));
+      // The reader is gone before sanad gets its input, so its first write fails.
+      child.stdout.destroy();
+      child.stdout.on('close', () => child.stdin.end(text));
+    });
+
+  it('keeps its exit code when the reader closes the pipe', { skip: process.platform === 'win32' }, async () => {
+    const uncited = 'The bridge has 40 lanes.\n';
+    assert.deepEqual(await run(uncited, []), { code: 1, stderr: '' });
+    assert.deepEqual(await run(uncited, ['--fail-on', 'never']), { code: 0, stderr: '' });
   });
 });

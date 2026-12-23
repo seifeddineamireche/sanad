@@ -91,6 +91,7 @@ export interface SourceFetchContext {
 }
 
 export interface SourceFetchResult {
+  /** Plain text that a reader sees, not HTML. For an HTML page use htmlToPlainText. */
   text: string;
   method: string;
   fallbackText?: () => Promise<string>;

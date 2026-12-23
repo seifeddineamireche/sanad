@@ -1,7 +1,9 @@
 import { readFile as fsReadFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { parseDomainEntry } from './domains.js';
 import { verifyOutput, formatReportMarkdown } from './engine.js';
+import { oneLine, printableJson } from './output.js';
 import type {
   ClaimVerificationResult,
   VerificationInput,
@@ -116,32 +118,83 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function oneLine(message: string): string {
-  return message.replace(/\s+/g, ' ').trim();
-}
-
 function parseJson(raw: string, label: string): unknown {
   try {
-    return JSON.parse(raw);
+    return JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new UsageError(`invalid JSON in ${label}: ${oneLine((err as Error).message)}`);
   }
 }
 
+type Check = readonly [expected: string, isValid: (value: unknown) => boolean];
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+const listOf = (isItem: (item: unknown) => boolean) => (value: unknown) => Array.isArray(value) && value.every(isItem);
+
+const BOOLEAN: Check = ['true or false', (v) => typeof v === 'boolean'];
+const DOMAINS: Check = ['a list of domain names', listOf((v) => isString(v) && parseDomainEntry(v) !== null)];
+
+const POLICY_CHECKS: Readonly<Record<keyof VerificationPolicy, Check>> = {
+  strictMode: BOOLEAN,
+  requireCitationsForNumbers: BOOLEAN,
+  minQuoteLength: ['a number that is not negative', (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0],
+  allowedDomains: DOMAINS,
+  blockedDomains: DOMAINS,
+  bannedPhrases: [
+    'a list of { "phrase": "...", "reason": "..." }',
+    listOf((v) => isRecord(v) && isString(v.phrase) && (v.reason === undefined || v.reason === null || isString(v.reason)))
+  ],
+  riskyWords: ['a list of words', listOf(isString)],
+  exactArabic: BOOLEAN,
+  allowOmissions: BOOLEAN
+};
+
+/**
+ * A policy from a JSON file. A misspelled option or a value of the wrong type would turn a check
+ * off without a word, so both are errors. null means the default.
+ */
+function toPolicy(parsed: unknown, label: string): Partial<VerificationPolicy> {
+  if (!isRecord(parsed)) throw new UsageError(`${label} must contain a JSON object`);
+  const { $schema: _schema, ...options } = parsed;
+  for (const [name, value] of Object.entries(options)) {
+    if (!Object.hasOwn(POLICY_CHECKS, name)) {
+      throw new UsageError(
+        `unknown policy option "${name}" in ${label} (known options: ${Object.keys(POLICY_CHECKS).join(', ')})`
+      );
+    }
+    const [expected, isValid] = POLICY_CHECKS[name as keyof VerificationPolicy];
+    if (value !== null && !isValid(value)) throw new UsageError(`"${name}" in ${label} must be ${expected}`);
+  }
+  return options as Partial<VerificationPolicy>;
+}
+
+function parseDomains(entries: string[], flag: string): string[] {
+  const invalid = entries.find((entry) => parseDomainEntry(entry) === null);
+  if (invalid !== undefined) throw new UsageError(`${flag} must be a domain name, got "${invalid}"`);
+  return entries;
+}
+
 function toInput(parsed: unknown, label: string): VerificationInput {
   if (!isRecord(parsed)) throw new UsageError(`${label} must contain a JSON object`);
+  // Without this a file with a misspelled key has nothing to check, and passes.
+  if ((parsed.text ?? undefined) === undefined && (parsed.claims ?? undefined) === undefined) {
+    const keys = Object.keys(parsed);
+    throw new UsageError(`${label} must have "text" or "claims"${keys.length > 0 ? `, found only ${keys.join(', ')}` : ''}`);
+  }
   const input: VerificationInput = {};
-  if (parsed.text !== undefined) {
+  if (parsed.text !== undefined && parsed.text !== null) {
     if (typeof parsed.text !== 'string') throw new UsageError(`"text" in ${label} must be a string`);
     input.text = parsed.text;
   }
-  if (parsed.claims !== undefined) {
+  if (parsed.claims !== undefined && parsed.claims !== null) {
     if (!Array.isArray(parsed.claims)) throw new UsageError(`"claims" in ${label} must be an array`);
+    const invalid = parsed.claims.findIndex((claim) => !isRecord(claim));
+    if (invalid !== -1) throw new UsageError(`claim ${invalid + 1} in ${label} must be an object`);
     input.claims = parsed.claims as VerificationInput['claims'];
   }
-  if (parsed.policy !== undefined) {
+  if (parsed.policy !== undefined && parsed.policy !== null) {
     if (!isRecord(parsed.policy)) throw new UsageError(`"policy" in ${label} must be an object`);
-    input.policy = parsed.policy as Partial<VerificationPolicy>;
+    input.policy = toPolicy(parsed.policy, `the policy of ${label}`);
   }
   return input;
 }
@@ -175,7 +228,7 @@ function makePainter(enabled: boolean): Painter {
 }
 
 function cut(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
+  const flat = oneLine(text);
   return flat.length <= max ? flat : `${flat.slice(0, max - 3)}...`;
 }
 
@@ -202,13 +255,14 @@ function formatText(report: VerificationReport, quiet: boolean, p: Painter): str
   const lines: string[] = [];
   for (const c of report.claims) {
     lines.push(`${claimTag(c, p)} ${cut(c.claim, 120)}`);
-    if (c.sourceUrl) lines.push(`    source: ${c.sourceUrl}`);
-    lines.push(`    ${c.verdict}: ${c.reason}`);
+    if (c.quote) lines.push(`    quote: "${cut(c.quote, 200)}"`);
+    if (c.sourceUrl) lines.push(`    source: ${oneLine(c.sourceUrl)}`);
+    lines.push(`    ${c.verdict}: ${oneLine(c.reason)}`);
     if (c.closestSnippet) lines.push(`    closest text: "${cut(c.closestSnippet, 200)}"`);
   }
   for (const f of report.policyFindings) {
     const tag = f.severity === 'error' ? p.red('[FAIL]') : p.yellow('[WARN]');
-    lines.push(`${tag} policy ${f.ruleId}: ${f.message}`);
+    lines.push(`${tag} policy ${oneLine(f.ruleId)}: ${oneLine(f.message)}`);
   }
   if (lines.length > 0) lines.push('');
   lines.push(coloredSummary);
@@ -294,9 +348,7 @@ async function run(argv: string[], deps: CliDeps): Promise<number> {
     } catch (err) {
       throw new UsageError(`cannot read policy file ${values.policy}: ${oneLine((err as Error).message)}`);
     }
-    const policyJson = parseJson(raw, values.policy);
-    if (!isRecord(policyJson)) throw new UsageError(`${values.policy} must contain a JSON object`);
-    filePolicy = policyJson as Partial<VerificationPolicy>;
+    filePolicy = toPolicy(parseJson(raw, values.policy), values.policy);
   }
 
   const flagPolicy: Partial<VerificationPolicy> = {};
@@ -304,9 +356,9 @@ async function run(argv: string[], deps: CliDeps): Promise<number> {
   if (values['exact-arabic']) flagPolicy.exactArabic = true;
   if (values['allow-omissions']) flagPolicy.allowOmissions = true;
   const allow = values['allow-domain'];
-  if (allow && allow.length > 0) flagPolicy.allowedDomains = allow;
+  if (allow && allow.length > 0) flagPolicy.allowedDomains = parseDomains(allow, '--allow-domain');
   const block = values['block-domain'];
-  if (block && block.length > 0) flagPolicy.blockedDomains = block;
+  if (block && block.length > 0) flagPolicy.blockedDomains = parseDomains(block, '--block-domain');
 
   const verifyOptions: VerifyOptions = { ...deps.verifyOptions };
   if (timeoutMs !== undefined) verifyOptions.timeoutMs = timeoutMs;
@@ -344,10 +396,10 @@ async function run(argv: string[], deps: CliDeps): Promise<number> {
 
   if (format === 'json') {
     const payload = multiple ? results : results[0]?.report;
-    deps.stdout(`${JSON.stringify(payload, null, 2)}\n`);
+    deps.stdout(`${printableJson(payload)}\n`);
   } else {
     const parts = results.map(({ file, report }) => {
-      const header = multiple ? `${painter.bold(`== ${file}`)}\n` : '';
+      const header = multiple ? `${painter.bold(`== ${oneLine(file)}`)}\n` : '';
       const body = format === 'markdown' ? `${formatReportMarkdown(report)}\n` : formatText(report, Boolean(values.quiet), painter);
       return header + body;
     });

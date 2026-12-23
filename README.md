@@ -52,9 +52,11 @@ Output for a file with one real quote and one invented quote, both citing the En
 
 ```
 [OK] Its builders "designed and built the tower from 1887 to 1889".
+    quote: "designed and built the tower from 1887 to 1889"
     source: https://en.wikipedia.org/wiki/Eiffel_Tower
     VERIFIED: Quote found word for word on the page (wikipedia_api).
 [FAIL] It is also said that "the tower is made entirely of solid gold".
+    quote: "the tower is made entirely of solid gold"
     source: https://en.wikipedia.org/wiki/Eiffel_Tower
     REJECTED_QUOTE_NOT_FOUND: Quote is not on https://en.wikipedia.org/wiki/Eiffel_Tower word for word.
     closest text: "During its construction, the Eiffel Tower surpassed the Washington Monument to become ..."
@@ -87,7 +89,7 @@ With no files, or with `-`, sanad reads standard input. If standard input is a t
 | --- | --- |
 | 0 | Success: the result did not reach the `--fail-on` level. |
 | 1 | The check failed according to `--fail-on`. |
-| 2 | Usage or input error: unknown option, unreadable file, invalid JSON, bad option value. |
+| 2 | Usage or input error: unknown option, unreadable file, invalid JSON, JSON without `text` or `claims`, bad option value, unknown or invalid policy option. |
 
 ## GitHub Action
 
@@ -234,17 +236,17 @@ Known limit: the DNS check and the real connection resolve the name separately, 
 ## Extending
 
 ```ts
-import { defineSourceAdapter, definePolicyRule, fetchWithRetry, verifyOutput } from 'sanad';
+import { defineSourceAdapter, definePolicyRule, fetchWithRetry, htmlToPlainText, verifyOutput } from 'sanad';
 
 const arxiv = defineSourceAdapter({
   id: 'arxiv',
   name: 'arXiv abstract pages',
   description: 'Reads abstract pages from arxiv.org',
   priority: 50, // higher runs first
-  canHandle: (url) => new URL(url).hostname === 'arxiv.org',
+  canHandle: (url) => url.startsWith('https://arxiv.org/abs/'),
   async fetchText(url, ctx) {
     const res = await fetchWithRetry(url, ctx, 'text/html');
-    return { text: res.text, method: 'arxiv_html' };
+    return { text: htmlToPlainText(res.text), method: 'arxiv_html' };
   }
 });
 
@@ -261,7 +263,7 @@ const noDraft = definePolicyRule({
 await verifyOutput({ text: '...' }, { adapters: [arxiv], rules: [noDraft] });
 ```
 
-`adapters` and `rules` replace the built-in lists. Always fetch through `fetchWithRetry` or `safeFetch` with the context you receive, so the safety checks apply. See [CONTRIBUTING.md](CONTRIBUTING.md).
+`text` has to be plain text: in raw HTML a quote that crosses a tag is not found, and words inside a script are. `adapters` and `rules` replace the built-in lists. Always fetch through `fetchWithRetry` or `safeFetch` with the context you receive, so the safety checks apply. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limitations
 

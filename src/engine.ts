@@ -9,6 +9,7 @@ import {
   type MatchOptions
 } from './normalize.js';
 import { DEFAULT_USER_AGENT, defaultLookup, isSafeHttpUrl } from './net.js';
+import { codeSpan, oneLine } from './output.js';
 import { parseMarkdownClaims } from './parser.js';
 import { DEFAULT_POLICY_RULES } from './rules.js';
 import type {
@@ -289,10 +290,6 @@ export async function verifyOutput(
   };
 }
 
-function oneLine(text: string): string {
-  return String(text ?? '').replace(/\s+/g, ' ').trim();
-}
-
 export function formatReportMarkdown(report: VerificationReport): string {
   const lines: string[] = [
     `## sanad: ${report.decision}`,
@@ -305,10 +302,10 @@ export function formatReportMarkdown(report: VerificationReport): string {
     for (const c of report.claims) {
       lines.push(`- \`${c.verdict}\` ${oneLine(c.claim) || '(empty claim)'}`);
       if (c.quote) lines.push(`  - Quote: "${oneLine(c.quote)}"`);
-      if (c.sourceUrl) lines.push(`  - Source: ${c.sourceUrl}`);
+      if (c.sourceUrl) lines.push(`  - Source: ${oneLine(c.sourceUrl)}`);
       lines.push(`  - Reason: ${oneLine(c.reason)}`);
       if (c.closestSnippet) {
-        lines.push(`  - Closest text on the page: "${oneLine(c.closestSnippet)}"`);
+        lines.push(`  - Closest text on the page: ${codeSpan(c.closestSnippet)}`);
       }
     }
   }
