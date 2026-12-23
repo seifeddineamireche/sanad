@@ -352,7 +352,43 @@ describe('htmlToPlainText: markup that can mislead', () => {
     ]) {
       assert.ok(!htmlToPlainText(page).includes('secret words'), page);
     }
-    assert.ok(htmlToPlainText('<p>Before.</p><!-- oops <p>It holds <a href="/w">nine hundred</a> litres.</p>').includes('It holds nine hundred litres.'));
+  });
+
+  it('reads what a browser shows and nothing else', () => {
+    // Each page was also read by Chromium, which shows "Seen text" and hides "secret words" in all of them.
+    const pages = [
+      '<p>Seen text</p><script>var a = "secret words";<p>secret words</p>',
+      '<p>Seen text</p><style>.a{content:"secret words"}',
+      '<p>Seen text</p><!-- <p>secret words</p>',
+      '<p>Seen text</p><noscript><p>secret words</p>',
+      '<p>Seen text</p><template><p>secret words</p>',
+      '<p>Seen text</p><p title="secret words',
+      '<script>a()</script foo><p>Seen text</p><script>"secret words"</script foo>',
+      '<script>"secret words"</script/><p>Seen text</p>',
+      '<!-- secret words --!><p>Seen text</p>',
+      '<!--><p>Seen text</p>',
+      '<!---><p>Seen text</p>',
+      '<script><!-- document.write("<script>a()</script>"); "secret words" --></script><p>Seen text</p>',
+      '<script>document.write("<!--")</script><p>Seen text</p>',
+      '<template><template></template>secret words</template><p>Seen text</p>',
+      '<my-menu><template shadowrootmode="open"><p>Seen text</p><template>secret words</template></template></my-menu>',
+      '<iframe>secret words</iframe><p>Seen text</p>',
+      '<!--[if IE]>secret words<![endif]--><!--[if !IE]><!--><p>Seen text</p><!--<![endif]-->',
+      '<noscript><!-- secret words</noscript><p>Seen text</p>',
+      '<title>How <!-- works</title><p>Seen text</p>',
+      '<textarea><!-- code</textarea><p>Seen text</p>',
+      '<a title="<!-- x"></a><p>Seen text</p>',
+      '<div data-code="<script>"></div><p>Seen text</p>',
+      '<head><title>t</title><body><p>Seen text</p>',
+      '<svg><path d="M0"><p>Seen text</p>',
+      '<svg><title>Icon</svg><p>Seen text</p><svg><title>B</title></svg>',
+      '<svg><style/></svg><p>Seen text</p>'
+    ];
+    for (const page of pages) {
+      const text = htmlToPlainText(page);
+      assert.ok(text.includes('Seen text'), page);
+      assert.ok(!text.includes('secret words'), page);
+    }
   });
 
   it('drops footnote links, also around or beside each other', () => {
@@ -378,8 +414,8 @@ describe('hostile pages', () => {
   // A cited page can be 5 MB long. With the earlier regular expressions some of these took minutes.
   const SIZE = 200_000;
   const units = [
-    '<!--', '<a', '<a ', '<p ', '<a href="', '<a x=">" ', "<a x='", '<a x="', '<head ', '<script ', '<script>', '<style>', '<svg', '<svg>', '<template>',
-    '<sup ', '<sup>', '<sup>1', '<sup class=a ', '<sup class= ', '<sup><a href="#', '<a href="#">', '<', '</', '&', '&#', ' ', '= "', '\n '
+    '<!--', '<a', '<a ', '<p ', '<a href="', '<a x=">" ', "<a x='", '<a x="', '<head ', '<script ', '<script>', '<style>', '<svg', '<svg>', '<template>', '<title>', '<textarea>a', '<script><!--<script>', '<!-->', '</script ', '<a title="<!--">',
+    '<iframe>', '<noscript>', '<sup ', '<sup>', '<sup>1', '<sup class=a ', '<sup class= ', '<sup><a href="#', '<a href="#">', '<', '</', '&', '&#', ' ', '= "', '\n '
   ];
   for (const unit of units) {
     it(`reads ${SIZE} characters of ${JSON.stringify(unit)} quickly`, () => {

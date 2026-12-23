@@ -9,14 +9,14 @@ First release.
 - Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
 - `allowOmissions` policy option and `--allow-omissions` flag, off by default: a quote with `...`, `…` or `[...]` is verified when each part is on the page word for word, in order and close together.
 - `exactArabic` policy option and `--exact-arabic` flag, off by default: ى and ي, and ة and ه, are compared as different letters.
-- HTML is read in one direction, so a hostile page cannot make the check hang. Attribute values and script text never count as page text, and footnote links inside a sentence do not break a quote.
+- HTML is read in one direction, so a hostile page cannot make the check hang. Attribute values and script text never count as page text, also when a script, a comment or a tag is never closed, and footnote links inside a sentence do not break a quote.
 - Whole-word quote matching. Numbers keep their sign, decimals, thousands and exponent, and `%`, currency, `±` and comparison signs count, so a changed figure is not verified. Two numbers next to each other ("On May 3 200 people came") are not read as 3200, and a number in brackets that stands apart ("killed [20] people") is compared.
 - Vowel signs of Hindi, Thai and other scripts count, and quotes in Chinese, Japanese and Thai can start and end inside a sentence.
 - German and Polish quotation marks (`„...“` and `„...”`), numbered links (`[[1]](url)`) and pairs of citations (`[1][2]`, the first one is used) are understood.
 - A quote that is wrapped over several lines of a paragraph is read as one quote, and a source on the line after it is found.
 - HTML entities for the letters of European languages (`&eacute;`, `&szlig;`, `&lstrok;`, `&alpha;` and so on) are decoded, and `&#128;` to `&#159;` are read as windows-1252, like a browser does.
 - Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.
-- A line that cites several sources is split at its sentence ends, so each quote is checked against its own source and not against the first URL of the line.
+- A line that cites several sources is split at its sentence ends, so each quote is checked against its own source and not against the first URL of the line. A source that the text sets apart, as in "Unlike https://...", is not used when there is another one.
 - Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
 - Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page. Links to one revision (`oldid=`) are read as that revision and not as the current article.
 - Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types. It finds the encoding in a byte order mark, the header or a `<meta>` tag.

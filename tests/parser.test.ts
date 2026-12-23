@@ -230,7 +230,7 @@ describe('parseMarkdownClaims: several sources on one line', () => {
 
 describe('parseMarkdownClaims: hostile input', () => {
   // Each of these took from 30 seconds to several minutes when a regular expression was quadratic.
-  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ', '"a\n', 'a\n', '\u201Ca b\n', '"long quoted text"\n']) {
+  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ', '"a\n', 'a\n', '\u201Ca b\n', '"long quoted text"\n', 'unlike the page ', '"a long quote" is also https://a ']) {
     it(`reads 100,000 characters of ${JSON.stringify(unit)} quickly`, () => {
       const started = performance.now();
       parseMarkdownClaims(`https://a.example/ https://b.example/ ${unit.repeat(100_000 / unit.length)}`);
@@ -328,6 +328,28 @@ describe('parseMarkdownClaims: which source a quote belongs to', () => {
     assert.deepEqual(pairs(`> "It was painted by [Berthe Morisot](https://wiki.example/m)."\n> \u2014 [The museum](${A})`), [['It was painted by Berthe Morisot.', A]]);
   });
 
+  it('does not take a source that the text sets apart', () => {
+    const quote = '"a very long quote"';
+    for (const text of [
+      `Unlike ${A}, which is silent, ${quote} appears at ${B}.`,
+      `Contrary to the report at [Page A](${A}), the Herald has ${quote} on [its page](${B}).`,
+      `Compared with [1], the text ${quote} is found in [2].`,
+      `\u0628\u062E\u0644\u0627\u0641 ${A}\u060C \u064A\u0638\u0647\u0631 \u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 ${quote} \u0641\u064A ${B}.`,
+      `\u0639\u0644\u0649 \u0639\u0643\u0633 [\u0627\u0644\u0645\u0648\u0642\u0639 \u0627\u0644\u0623\u0648\u0644](${A})\u060C \u0648\u0631\u062F ${quote} \u0641\u064A [\u0627\u0644\u0645\u0648\u0642\u0639 \u0627\u0644\u062B\u0627\u0646\u064A](${B}).`
+    ]) {
+      assert.deepEqual(pairs(text), [['a very long quote', B]], text);
+    }
+    assert.deepEqual(pairs(`According to ${A}, ${quote}, unlike ${B}.`), [['a very long quote', A]]);
+    // It is still the source when there is no other one, and a citation after a figure is a citation.
+    assert.deepEqual(pairs(`Unlike ${A}, we say ${quote}.`), [['a very long quote', A]]);
+    assert.deepEqual(pairs('Sales rose by 5% compared with 2019 [1], and costs fell [2].').map(([, url]) => url), [A]);
+  });
+
+  it('takes the place where a quote is said to be', () => {
+    assert.deepEqual(pairs(`The story at ${A} is older, and "a very long quote" appears at ${B}.`), [['a very long quote', B]]);
+    assert.deepEqual(pairs(`[Page A](${A}) wrote "a very long quote" in a reply to [Page B](${B}).`), [['a very long quote', A]]);
+  });
+
   it('takes a link on the whole quote for its source', () => {
     assert.deepEqual(pairs(`The museum says "[nine paintings on show](${A})". It then closed; "The gallery shut in March" [2].`), [
       ['nine paintings on show', A],
@@ -386,6 +408,17 @@ describe('parseMarkdownClaims: wrapped lines', () => {
     assert.deepEqual(pairs('According to [the page](https://a.example/) it was\n"designed and built in 1889".'), [
       ['designed and built in 1889', 'https://a.example/']
     ]);
+  });
+
+  it('does not take a story about something else on the next line for the source', () => {
+    const quote = 'It was "designed and built in 1889"';
+    const url = 'https://a.example/';
+    for (const next of ['[Another story](https://a.example/) covers the weather', '[\u062E\u0628\u0631 \u0622\u062E\u0631](https://a.example/) \u064A\u062A\u062D\u062F\u062B \u0639\u0646 \u0627\u0644\u0637\u0642\u0633']) {
+      assert.deepEqual(pairs(`${quote}\n${next}`)[0], ['designed and built in 1889', undefined], next);
+    }
+    for (const next of ['[The Herald](https://a.example/) reported on Monday', '[The Herald](https://a.example/) has written', '[The Herald](https://a.example/), 2020', 'As [The Herald](https://a.example/) reported']) {
+      assert.deepEqual(pairs(`${quote}\n${next}`), [['designed and built in 1889', url]], next);
+    }
   });
 
   it('attaches a line that holds only the citation', () => {

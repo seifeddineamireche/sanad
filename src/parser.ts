@@ -56,6 +56,28 @@ const LINE_IS_COMPLETE_RX = /(?:[.!?؟。…:]["“”»’')\]*_]*|\uE001\uE002
 // What is left of a line that only names the source, once the source itself is taken out.
 const SOURCE_LABEL_RX = /^[^\p{L}\p{N}]*(?:(?:sources?|via|المصدر|مصدر)[^\p{L}\p{N}]*)?$/iu;
 
+// The end of a text that says that the source after it is another one: "Unlike [the Post](url)",
+// "على عكس [الموقع](url)". Only words such as "the page at" can stand in between, because in "compared
+// with 2019 [1]" the citation is for the number.
+const NOT_FROM_RX = new RegExp(
+  '(?<![\\p{L}\\p{N}])(?:unlike|contrary to|in contrast (?:to|with)|as opposed to|compared (?:to|with)|rather than|instead of|not (?:at|in|on|from)' +
+    '|[وف]?(?:بخلاف|بعكس|على عكس|عكس|خلاف(?:ا|ًا|اً) ل(?:ـ|ما)?|(?:بال)?مقارن(?:ة|ةً) (?:بـ?|مع)))' +
+    '(?: ?(?:the|its|their|this|that|an?|at|on|in|of|from|by|page|site|website|article|report|story|version|text|post' +
+    '|ما|في|على|من|الموقع|موقع|الصفحة|صفحة|المقال|مقال|التقرير|تقرير|جاء|ورد)(?![\\p{L}\\p{N}])){0,5}[\\s("“«*_]*$',
+  'iu'
+);
+const NOT_FROM_LENGTH = 100;
+// A quote and the place where it is said to be: "..." appears at https://...   «...» ورد في [الموقع](url)
+const FOUND_AT_RX =
+  /["“”»’'\s]*(?:(?:is|was|are|were|can|be|also|still|only|first)\s+){0,4}(?:(?:appears?|appeared|found|printed|published|quoted|stands?|stood)\s+(?:at|on|in|by)|(?:يظهر|تظهر|ظهر|ظهرت|ورد|وردت|جاء|جاءت|موجود|موجودة|منشور|منشورة|نُ?شر|نُ?شرت)\s+(?:في|على))\s+(?:(?:the|its|their|an?|page|site|website|article|report|story|post|of|موقع|الموقع|صفحة|الصفحة|مقال|تقرير)\s+){0,4}[(*_]*\uE000\d+\uE001/iuy;
+// A line that starts with a named link and goes on with words, as in "[Another story](url) covers ...".
+const LINK_AND_WORDS_RX = /^[\s*_—–-]*\uE000\d+\uE001[^\uE000-\uE002]+\uE002[*_]*\s+(?=\p{L})/u;
+// Words after a link that say that a quote is from there: "[The Herald](url) reported on Monday".
+const REPORTS_RX =
+  /^(?:(?:has|had|have|also|first|then|later|a|hat)\s+){0,2}(?:on|in|at|from|by|via|page|p|said|says|say|told|tells|report(?:s|ed)?|wrote|writes?|written|not(?:es|ed)|quot(?:es|ed)|publish(?:es|ed)|announced|stat(?:es|ed)|claim(?:s|ed)|add(?:s|ed)|explain(?:s|ed)|confirm(?:s|ed)|reveal(?:s|ed)|dit|écrit|rapporte|rapporté|affirme|affirmé|publié|schreibt|schrieb|berichtet|berichtete|meldet|meldete|dice|dijo|informa|informó|publicó|escribió|قال|قالت|ذكر|ذكرت|كتب|كتبت|نقل|نقلت|أفاد|أفادت|أعلن|أعلنت|نشر|نشرت|أورد|أوردت|أكد|أكدت|في|يوم)(?![\p{L}\p{N}])/iu;
+// A line that ends with a quote, so that nothing is left open for the next line.
+const ENDS_WITH_QUOTE_RX = /["“”»][)\]*_]*$/;
+
 interface Fence {
   char: string;
   length: number;
@@ -224,15 +246,17 @@ function marksInQuotes(marks: SourceMark[], quotes: QuoteSpan[]): Map<SourceMark
 /**
  * The marks that can be the source of something. A named link on some words of a quote was copied
  * with the quote and says nothing about where the quote is from, so it only counts when there is
- * no other source. A link on the whole quote, or a [1] inside the quotation marks, does count.
+ * no other source. The same goes for a source that the text sets apart, as in "Unlike [the Post](url)".
+ * A link on the whole quote, or a [1] inside the quotation marks, does count.
  */
 function citingMarks(marked: string, sources: Source[]): SourceMark[] {
   const marks = findMarks(marked, sources);
+  if (marks.length < 2) return marks;
   const inside = marksInQuotes(marks, findQuoteSpans(marked));
-  if (inside.size === 0) return marks;
   const citing = marks.filter((mark) => {
     const quote = inside.get(mark);
-    if (!quote || !cleanMarkedText(marked.slice(mark.start, mark.end))) return true;
+    if (!quote) return !NOT_FROM_RX.test(marked.slice(Math.max(0, mark.start - NOT_FROM_LENGTH), mark.start));
+    if (!cleanMarkedText(marked.slice(mark.start, mark.end))) return true;
     return !HAS_WORD_RX.test(marked.slice(quote.start + 1, mark.start) + marked.slice(mark.end, quote.end - 1));
   });
   return citing.length > 0 ? citing : marks;
@@ -282,6 +306,11 @@ function quoteSourceUrl(marked: string, quote: QuoteSpan, quotes: QuoteSpan[], m
   if (CITED_NEXT_RX.test(marked)) {
     const next = marks.find((m) => m.start >= quote.end);
     if (next && !opensNextClause(marked, quote, next, quotes, marks)) return next.url;
+  }
+  FOUND_AT_RX.lastIndex = quote.end;
+  if (FOUND_AT_RX.test(marked)) {
+    const named = marks.find((m) => m.start >= quote.end);
+    if (named) return named.url;
   }
   if (quotes.length === 1) return mainSourceUrl(marks);
 
@@ -461,7 +490,11 @@ function continuesLine(
   // to a source without a quote. A next line that makes a claim without a source stays apart, so
   // that the claim is reported.
   if (cited) return nextQuoted && !nextCited;
-  return quoted && (nextCited || claimsOfPart(nextMarked, nextSources, riskyWords).length === 0);
+  if (!quoted) return false;
+  if (!nextCited) return claimsOfPart(nextMarked, nextSources, riskyWords).length === 0;
+  // "[Another story](url) covers the weather" is about its link, and says nothing about the quote.
+  const link = ENDS_WITH_QUOTE_RX.test(marked.trimEnd()) ? LINK_AND_WORDS_RX.exec(nextMarked) : null;
+  return !link || REPORTS_RX.test(nextMarked.slice(link[0].length));
 }
 
 /**
