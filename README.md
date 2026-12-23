@@ -89,6 +89,29 @@ With no files, or with `-`, sanad reads standard input. If standard input is a t
 | 1 | The check failed according to `--fail-on`. |
 | 2 | Usage or input error: unknown option, unreadable file, invalid JSON, bad option value. |
 
+## GitHub Action
+
+The repository is also an action that checks files in a workflow. It builds sanad from source, so the runner needs Node.js 20 or later, which GitHub-hosted runners have.
+
+```yaml
+name: Quotes
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  quotes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seifeddineamireche/sanad@main
+        with:
+          files: |
+            README.md
+            docs/**/*.md
+```
+
+`files` takes one path or glob per line. Optional inputs: `fail-on` (`block`, `warn` or `never`), `policy` (path of a JSON file) and `options` (more command line options, one per line). The step fails with the exit codes above. A site can be down or refuse automated requests, and then its quotes are rejected, so think about `fail-on: never` before you make this check required.
+
 ## Library
 
 ```ts

@@ -19,4 +19,5 @@ First release.
 - Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
 - Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording.
 - Risky words in Arabic and other non-Latin alphabets are matched as whole words, so "أول" is found in "الأول" but not in "الأولاد". Arabic diacritics are ignored.
+- GitHub Action (`action.yml`) that builds sanad from source and checks files in a workflow.
 - Zero runtime dependencies. Node.js 20 or later.

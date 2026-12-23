@@ -1,0 +1,73 @@
+name: sanad
+description: Check that the quotes in your files really appear on the pages they cite
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  files:
+    description: Files to check, one path or glob per line. "**" matches folders at any depth.
+    required: true
+  fail-on:
+    description: When the step fails - block, warn or never.
+    default: block
+  policy:
+    description: Path of a JSON file with a partial policy.
+    default: ''
+  options:
+    description: More command line options, one per line, for example --allow-omissions.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # sanad is not on npm yet, so it is built from the source of this action. Node.js 20 or later
+    # has to be on the runner; GitHub-hosted runners have it.
+    - name: Build sanad
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        node -e 'if (Number(process.versions.node.split(".")[0]) < 20) { console.error("sanad needs Node.js 20 or later, found " + process.version); process.exit(1); }'
+        npm ci --no-audit --no-fund --silent
+        npm run build --silent
+
+    - name: Check quotes
+      shell: bash
+      env:
+        SANAD_BIN: ${{ github.action_path }}/dist/bin.js
+        SANAD_FILES: ${{ inputs.files }}
+        SANAD_FAIL_ON: ${{ inputs.fail-on }}
+        SANAD_POLICY: ${{ inputs.policy }}
+        SANAD_OPTIONS: ${{ inputs.options }}
+      run: |
+        # GitHub starts this script with -e; the exit code of sanad is handled below.
+        set +e -uo pipefail
+        shopt -s nullglob
+        # bash 3.2 on macOS runners has no "**".
+        shopt -s globstar 2>/dev/null || echo 'sanad: "**" does not match subfolders in this version of bash' >&2
+        args=(check "--fail-on=$SANAD_FAIL_ON")
+        if [ -n "$SANAD_POLICY" ]; then args+=("--policy=$SANAD_POLICY"); fi
+        while IFS= read -r option; do
+          option="${option%$'\r'}"
+          if [ -n "$option" ]; then args+=("$option"); fi
+        done <<< "$SANAD_OPTIONS"
+
+        files=()
+        while IFS= read -r pattern; do
+          pattern="${pattern%$'\r'}"
+          if [ -z "$pattern" ]; then continue; fi
+          if [ -e "$pattern" ]; then files+=("$pattern"); continue; fi
+          # Expand the glob only: no word splitting, so that names with spaces work.
+          IFS= matches=($pattern)
+          if [ "${#matches[@]}" -eq 0 ]; then echo "sanad: no file matches $pattern" >&2; exit 2; fi
+          files+=("${matches[@]}")
+        done <<< "$SANAD_FILES"
+        if [ "${#files[@]}" -eq 0 ]; then echo "sanad: no files to check" >&2; exit 2; fi
+
+        # The output contains text of the cited pages, which must not be read as workflow commands.
+        token="sanad-$(node -p 'crypto.randomUUID()')"
+        echo "::stop-commands::$token"
+        node "$SANAD_BIN" "${args[@]}" -- "${files[@]}"
+        status=$?
+        echo "::$token::"
+        exit "$status"
