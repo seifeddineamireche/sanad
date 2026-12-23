@@ -161,6 +161,90 @@ describe('htmlToPlainText', () => {
   });
 });
 
+describe('htmlToPlainText: markup that can mislead', () => {
+  it('does not take attribute values for text', () => {
+    assert.equal(htmlToPlainText('<p>The dam <img alt="cost > plan, they paid bribes"> is old.</p>'), 'The dam is old.');
+    assert.equal(htmlToPlainText(`<p>The <a x-on:click="() => go('x > y')" title='a > b'>old</a> dam.</p>`), 'The old dam.');
+    assert.equal(htmlToPlainText('<p title = "a > b">Text</p>'), 'Text');
+  });
+
+  it('is not confused by a stray quotation mark in a tag', () => {
+    assert.equal(htmlToPlainText('<p>A <img alt="5" screen"> wide <b title=it\'s>thing</b> here.</p><p>Next.</p>'), 'A wide thing here.\nNext.');
+    assert.equal(htmlToPlainText('<p>One <b title="open>two</b> three</p>'), 'One two three');
+  });
+
+  it('keeps text around "<" that is not a tag', () => {
+    assert.equal(htmlToPlainText('<p>a < b and 3 <4, <3</p>'), 'a < b and 3 <4, <3');
+  });
+
+  it('keeps text after a custom element whose name starts like a dropped one', () => {
+    assert.equal(htmlToPlainText('<p><svg-icon name="x"></svg-icon>Visible one</p><svg><text>no</text></svg><p>two</p>').replace(/\s+/g, ' '), 'Visible one two');
+  });
+
+  it('reads comments and scripts in the order in which they start', () => {
+    assert.equal(htmlToPlainText('<p>One</p><script>document.write("<!--")</script><p>Two</p><!-- x --><p>Three</p>').replace(/\s+/g, ' '), 'One Two Three');
+    assert.equal(htmlToPlainText('<p>One</p><!-- <script> --><p>Two</p><script>a()</script><p>Three</p>').replace(/\s+/g, ' '), 'One Two Three');
+  });
+
+  it('never shows script text, even in broken markup', () => {
+    for (const page of [
+      '<p>Before.</p><!-- oops <p>The dam holds <a href="/w">nine hundred</a> litres.</p><script>var a="secret words";</script>',
+      '<head><script>document.write("</head>");var t="secret words"</script></head><p>Text</p>',
+      '<svg><!-- </svg> --><text>secret words</text></svg><p>Text</p>',
+      '<SCRIPT type="a>b">secret words</SCRIPT ><p>Text</p>'
+    ]) {
+      assert.ok(!htmlToPlainText(page).includes('secret words'), page);
+    }
+    assert.ok(htmlToPlainText('<p>Before.</p><!-- oops <p>It holds <a href="/w">nine hundred</a> litres.</p>').includes('It holds nine hundred litres.'));
+  });
+
+  it('drops footnote links, also around or beside each other', () => {
+    for (const note of [
+      '<sup><a href="#fn1">1</a></sup>',
+      '<sup id="r1"><a class="fn" href="https://a.example/p#fn1">[1]</a></sup>',
+      '<sup><a href="#fn1">1</a>, <a href="#fn2">2</a></sup>',
+      '<a href="#fn3"><sup>3</sup></a>',
+      '<sup class="note reference">4</sup>'
+    ]) {
+      assert.equal(htmlToPlainText(`<p>It grew quickly${note} after that.</p>`), 'It grew quickly after that.', note);
+    }
+  });
+
+  it('marks an exponent, and keeps other superscripts as they are', () => {
+    assert.equal(htmlToPlainText('10<sup>6</sup> and 10<sup>\u22126</sup>'), '10^6 and 10^\u22126');
+    assert.equal(htmlToPlainText('in 1932.<sup>5</sup> Then'), 'in 1932. 5 Then');
+    assert.equal(htmlToPlainText('5 m<sup>2</sup>, the 1<sup>st</sup>, CO<sub>2</sub>'), '5 m2, the 1st, CO2');
+  });
+});
+
+describe('hostile pages', () => {
+  // A cited page can be 5 MB long. With the earlier regular expressions some of these took minutes.
+  const SIZE = 200_000;
+  const units = [
+    '<!--', '<a', '<a ', '<p ', '<a href="', '<a x=">" ', "<a x='", '<a x="', '<head ', '<script ', '<script>', '<style>', '<svg', '<svg>', '<template>',
+    '<sup ', '<sup>', '<sup>1', '<sup class=a ', '<sup class= ', '<sup><a href="#', '<a href="#">', '<', '</', '&', '&#', ' ', '= "', '\n '
+  ];
+  for (const unit of units) {
+    it(`reads ${SIZE} characters of ${JSON.stringify(unit)} quickly`, () => {
+      const page = unit.repeat(SIZE / unit.length);
+      const started = performance.now();
+      htmlToPlainText(page);
+      htmlToPlainText(`${page}>"'</sup></script>--></a>`);
+      assert.ok(performance.now() - started < 3000);
+    });
+  }
+
+  it('normalizes a long run of combining marks quickly', () => {
+    for (const unit of ['\u0301\u0316', '\u064E\u0651\u064B', '\uFF9E\u0301']) {
+      const text = `a${unit.repeat(SIZE / unit.length)}`;
+      const started = performance.now();
+      normalizeForMatch(text);
+      normalizeSpaces(text);
+      assert.ok(performance.now() - started < 3000);
+    }
+  });
+});
+
 describe('kept helpers', () => {
   it('normalizeSpaces collapses whitespace', () => {
     assert.equal(normalizeSpaces('  a \n\t b  '), 'a b');

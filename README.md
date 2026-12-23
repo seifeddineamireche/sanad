@@ -217,7 +217,7 @@ Both the page and the quote are normalized before comparing, so cosmetic differe
 
 A quote matches only as whole tokens, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison. For example "على" (on) and "علي" (Ali) are the same word by default, because many pages write one for the other. With `exactArabic` (`--exact-arabic`) ى and ي, and ة and ه, stay different letters; diacritics, tatweel and the alef forms are still folded.
 
-HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<svg>` and Wikipedia citation markers are dropped, block elements become line breaks, and entities are decoded.
+HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<svg>` and footnote markers (Wikipedia citations, and a `<sup>` that only links to a note) are dropped, block elements become line breaks, and entities are decoded. An exponent is written with `^`, so 10<sup>6</sup> is `10^6` and not `106`.
 
 ## Built-in sources
 

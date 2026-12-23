@@ -9,6 +9,7 @@ First release.
 - Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
 - `allowOmissions` policy option and `--allow-omissions` flag, off by default: a quote with `...`, `…` or `[...]` is verified when each part is on the page word for word, in order and close together.
 - `exactArabic` policy option and `--exact-arabic` flag, off by default: ى and ي, and ة and ه, are compared as different letters.
+- HTML is read in one direction, so a hostile page cannot make the check hang. Attribute values and script text never count as page text, and footnote links inside a sentence do not break a quote.
 - Whole-token quote matching.
 - German and Polish quotation marks (`„...“` and `„...”`), numbered links (`[[1]](url)`) and pairs of citations (`[1][2]`, the first one is used) are understood.
 - A quote that is wrapped over several lines of a paragraph is read as one quote, and a source on the line after it is found.

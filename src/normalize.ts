@@ -1,4 +1,5 @@
 import { NAMED_ENTITIES } from './entities.js';
+import { stripMarkup } from './markup.js';
 
 export const DEFAULT_RISKY_WORDS = [
   'only',
@@ -40,6 +41,15 @@ const ARABIC_ALEF_RX = /[\u0622\u0623\u0625\u0671]/g;
 const ARABIC_NUMERAL_RX = /[\u0660-\u0669\u06F0-\u06F9\u066A-\u066C]/g;
 const TOKEN_SPLIT_RX = /[^\p{L}\p{N}]+/u;
 
+// Sorting one long run of combining marks takes quadratic time in normalize(), so a run is cut at 30
+// marks, the limit of the Unicode stream-safe text format. The two halfwidth katakana voicing marks
+// are letters that NFKC turns into combining marks.
+const LONG_MARK_RUN_RX = /([\p{M}\uFF9E\uFF9F]{30})[\p{M}\uFF9E\uFF9F]+/gu;
+
+function toNfkc(text: string): string {
+  return text.replace(LONG_MARK_RUN_RX, '$1').normalize('NFKC');
+}
+
 /** Maps Arabic-Indic and Extended Arabic-Indic digits to 0-9, and the Arabic percent, decimal and thousands signs to % . , */
 function mapArabicNumerals(text: string): string {
   return text.replace(ARABIC_NUMERAL_RX, (ch) => {
@@ -68,8 +78,7 @@ function foldArabic(text: string, exact: boolean): string {
  * removed, Arabic folded, then the letter and number tokens joined by single spaces.
  */
 export function normalizeForMatch(text: string, options: MatchOptions = {}): string {
-  const prepared = String(text ?? '')
-    .normalize('NFKC')
+  const prepared = toNfkc(String(text ?? ''))
     .toLowerCase()
     .replace(INVISIBLE_RX, '')
     .replace(CITATION_MARKER_RX, ' ');
@@ -128,20 +137,11 @@ export function containsQuoteParts(normalizedPage: string, normalizedParts: stri
 }
 
 export function normalizeSpaces(input: string): string {
-  return String(input || '')
-    .normalize('NFKC')
+  return toNfkc(String(input || ''))
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-const COMMENT_RX = /<!--[\s\S]*?-->/g;
-const DROPPED_ELEMENT_RX = /<(script|style|noscript|template|svg)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1\s*>)/gi;
-const HEAD_RX = /<head\b[^>]*>[\s\S]*?<\/head\s*>/gi;
-const REFERENCE_SUP_RX =
-  /<sup\b[^>]*\bclass\s*=\s*["']?(?:[^"'>]*\s)?reference(?=[\s"'>])[^>]*>[\s\S]*?<\/sup\s*>/gi;
-const BLOCK_TAG_RX =
-  /<\/?(?:address|article|aside|blockquote|br|caption|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
-const TAG_RX = /<[a-zA-Z!?/][^>]*>/g;
 const ENTITY_RX = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g;
 
 // What &#128; to &#159; mean: browsers read these numbers as windows-1252, so &#156; is "œ".
@@ -166,17 +166,11 @@ function decodeEntity(
 
 /**
  * Readable text of an HTML page. Drops the head, comments, scripts, styles, templates, SVG
- * and Wikipedia citation markers, turns block elements into line breaks and decodes entities.
+ * and footnote markers, turns block elements into line breaks and decodes entities.
  */
 export function htmlToPlainText(html: string): string {
   return (
-    String(html || '')
-      .replace(COMMENT_RX, ' ')
-      .replace(DROPPED_ELEMENT_RX, ' ')
-      .replace(HEAD_RX, ' ')
-      .replace(REFERENCE_SUP_RX, '')
-      .replace(BLOCK_TAG_RX, '\n')
-      .replace(TAG_RX, '')
+    stripMarkup(String(html || ''))
       // Entities are decoded in one pass after the tags are gone, so "&amp;lt;" stays "&lt;"
       // and a decoded "<" is never read as markup.
       .replace(ENTITY_RX, decodeEntity)
