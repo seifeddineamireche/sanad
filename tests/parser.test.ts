@@ -313,6 +313,15 @@ describe('parseMarkdownClaims: which source a quote belongs to', () => {
     assert.deepEqual(pairs(`It says "${Q2}" in [2024][2].`), [[Q2, B]]);
   });
 
+  it('takes the target of a link and not a URL in its text', () => {
+    for (const link of [`[https://short.example/a...](${A})`, `[<https://short.example/a>](${A})`, `[see https://short.example/a here](${A})`, '[https://short.example/a][1]']) {
+      assert.deepEqual(pairs(`It says "${Q1}" ${link}.`), [[Q1, A]], link);
+      assert.deepEqual(pairs(`It says "${Q1}" ${link}. It says "${Q2}" [https://short.example/b](${B}).`), [[Q1, A], [Q2, B]], link);
+    }
+    assert.deepEqual(pairs(`It has 40 seats [https://short.example/a...](${A}).`), [['It has 40 seats.', A]]);
+    assert.deepEqual(pairs(`It says "${Q1}" [${B}](mailto:me).`), [[Q1, B]]);
+  });
+
   it('does not take a link on some words of a quote for its source', () => {
     assert.deepEqual(pairs(`[Page A](${A}) is about the tower. It says "it was built by [Eiffel](https://wiki.example/e) in 1889".`), [['it was built by Eiffel in 1889', A]]);
     assert.deepEqual(pairs(`> "It was painted by [Berthe Morisot](https://wiki.example/m)."\n> \u2014 [The museum](${A})`), [['It was painted by Berthe Morisot.', A]]);

@@ -126,7 +126,8 @@ function markSources(segment: string, refs: Map<string, string>, sources: Source
   const mark = (kind: Source['kind'], url: string | undefined, text = ''): string => {
     if (!url) return text;
     sources.push({ kind, url });
-    return `\uE000${sources.length - 1}\uE001${text}\uE002`;
+    // A URL in the text of a link is what the page shows, often cut short. It is not another source.
+    return `\uE000${sources.length - 1}\uE001${text && text.replace(URL_RX_G, '')}\uE002`;
   };
   return segment
     .replace(IMAGE_RX, '')
