@@ -16,14 +16,30 @@ const URL_RX = /https?:\/\/[^\s<>"`{}|\\^[\]“”‘’«»]+/i;
 const URL_RX_G = new RegExp(URL_RX.source, 'gi');
 const INLINE_LINK_URL_RX =
   /(?<!!)\[[^\]]*\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/i;
-const IMAGE_RX = /!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g;
-const INLINE_LINK_RX = /\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g;
-const REF_LINK_RX = /\[([^\]]+)\]\[([^\]]+)\]/g;
+// Link text stops at the next "[", so that a long run of "[" is read once and not once per bracket.
+const IMAGE_RX = /!\[[^\][]*\]\((?:[^()]|\([^()]*\))*\)/g;
+const INLINE_LINK_RX = /\[([^\][]*)\]\((?:[^()]|\([^()]*\))*\)/g;
+const REF_LINK_RX = /\[([^\][]+)\]\[([^\][]+)\]/g;
 const REF_CALL_RX = /\[(\^?[^\][]+)\](?![([:])/g;
-const QUOTE_RX = /"([^"]*)"|“([^”]*)”|«([^»]*)»/g;
 const CITATION_LABEL_RX = /^\^?\d+$/;
 const HAS_WORD_RX = /[\p{L}\p{N}]/u;
 const TRAILING_URL_PUNCTUATION = '.,;:!?\'';
+const CLOSING_QUOTE: Readonly<Record<string, string>> = { '"': '"', '“': '”', '«': '»' };
+
+// While a line is analysed, each source in it is replaced by \uE000 <index> \uE001 <link text> \uE002,
+// so that its position is known and its URL cannot be mistaken for text. The three characters are
+// private-use code points; any that the input contains are turned into spaces first.
+const MARK_CHARS_RX = /[\uE000-\uE002]/g;
+const MARK_RX = /\uE000(\d+)\uE001([^\uE000-\uE002]*)\uE002/g;
+const MARK_START_RX = /\uE000\d+\uE001/g;
+// A quote and the citation that belongs to it: "..." [1]   "..." ([source](url))   "...", https://...
+const CITED_NEXT_RX = /["”»’'\s.,;:!?،؛؟)*_—–-]*(?:\(\s*)?\uE000\d+\uE001/y;
+// The end of a sentence, together with the closing quotes and the citations that follow the full
+// stop: `text." [1] Next`. Link text right after the full stop counts as a citation only when no
+// word follows it, because "[The page](url) says" starts the next sentence. The next sentence does
+// not start with a lowercase letter.
+const SENTENCE_END_RX =
+  /(?<![.!?؟。…])[.!?؟。…]+["”»’')\]*_]*(?:\s*(?:\uE000\d+\uE001\uE002|\([^()\uE000]*(?:\uE000\d+\uE001[^()\uE000-\uE002]*\uE002[^()\uE000]*)+\)|\uE000\d+\uE001[^\uE000-\uE002]+\uE002(?=[.,;:)]*(?:$|\s+[^\p{L}\s])))[.,;:]*)*\s+(?=[^\p{Ll}\s])/gu;
 
 interface Fence {
   char: string;
@@ -66,48 +82,180 @@ function isClosingFence(line: string, fence: Fence): boolean {
   return t.length >= fence.length && t === fence.char.repeat(t.length);
 }
 
-function findSourceUrl(segment: string, refs: Map<string, string>): string {
-  const inline = INLINE_LINK_URL_RX.exec(segment)?.[1];
-  if (inline) return cleanUrl(inline);
-
-  for (const call of segment.matchAll(REF_CALL_RX)) {
-    const url = resolveRef(refs, call[1] ?? '');
-    if (url) return url;
-  }
-
-  const bare = URL_RX.exec(segment)?.[0];
-  return bare ? cleanUrl(bare) : '';
-}
-
 function linkLabelText(label: string): string {
   return CITATION_LABEL_RX.test(label.trim()) ? '' : label;
 }
 
-/** The segment as a reader sees it: link text kept, URLs and citation calls removed. */
-function cleanClaimText(segment: string, refs: Map<string, string>): string {
-  const cleaned = segment
+interface Source {
+  url: string;
+  kind: 'inline' | 'reference' | 'bare';
+}
+
+interface SourceMark extends Source {
+  start: number;
+  end: number;
+}
+
+interface QuoteSpan {
+  /** Index of the opening quotation mark. */
+  start: number;
+  /** Index just after the closing quotation mark. */
+  end: number;
+}
+
+/**
+ * The line as a reader sees it, with link text kept and URLs and citation calls removed. Where a
+ * source was removed, a mark that holds its index in `sources` stays behind.
+ */
+function markSources(segment: string, refs: Map<string, string>, sources: Source[]): string {
+  const mark = (kind: Source['kind'], url: string | undefined, text = ''): string => {
+    if (!url) return text;
+    sources.push({ kind, url });
+    return `\uE000${sources.length - 1}\uE001${text}\uE002`;
+  };
+  return segment
     .replace(IMAGE_RX, '')
-    .replace(INLINE_LINK_RX, (_m: string, text: string) => linkLabelText(text))
-    .replace(REF_LINK_RX, (_m: string, text: string) => linkLabelText(text))
-    .replace(REF_CALL_RX, (m: string, label: string) => {
-      if (label.startsWith('^')) return '';
-      if (resolveRef(refs, label) === undefined) return m;
-      return linkLabelText(label);
+    .replace(INLINE_LINK_RX, (link: string, text: string) => {
+      const url = INLINE_LINK_URL_RX.exec(link)?.[1];
+      return mark('inline', url && cleanUrl(url), linkLabelText(text));
     })
-    .replace(URL_RX_G, (url: string) => url.slice(cleanUrl(url).length))
+    .replace(REF_LINK_RX, (_m: string, text: string, label: string) =>
+      mark('reference', resolveRef(refs, label), linkLabelText(text))
+    )
+    .replace(REF_CALL_RX, (m: string, label: string) => {
+      const url = resolveRef(refs, label);
+      if (url === undefined) return label.startsWith('^') ? '' : m;
+      return mark('reference', url, label.startsWith('^') ? '' : linkLabelText(label));
+    })
+    .replace(URL_RX_G, (raw: string) => {
+      const url = cleanUrl(raw);
+      return mark('bare', url) + raw.slice(url.length);
+    });
+}
+
+function cleanMarkedText(marked: string): string {
+  const cleaned = marked
+    .replace(MARK_START_RX, '')
+    .replace(MARK_CHARS_RX, '')
     .replace(/<\s*>|\(\s*\)|\[\s*\]/g, '');
   return normalizeSpaces(cleaned).replace(/\s+([.,;:!?،؛؟])/g, '$1');
 }
 
-function extractQuotes(text: string): string[] {
-  const quotes: string[] = [];
-  for (const m of text.matchAll(QUOTE_RX)) {
-    const inner = normalizeSpaces(m[1] ?? m[2] ?? m[3] ?? '');
-    if (inner.length >= MIN_QUOTE_LENGTH && !quotes.includes(inner)) {
-      quotes.push(inner);
+function findMarks(marked: string, sources: Source[]): SourceMark[] {
+  const marks: SourceMark[] = [];
+  for (const m of marked.matchAll(MARK_RX)) {
+    const source = sources[Number(m[1])];
+    if (source) marks.push({ ...source, start: m.index, end: m.index + m[0].length });
+  }
+  return marks;
+}
+
+/** True for the mark after a size in inches, as in `a 27" screen`. */
+function isInchMark(text: string, index: number): boolean {
+  return /\d/.test(text.charAt(index - 1)) && !/[\p{L}\p{N}]/u.test(text.charAt(index + 1));
+}
+
+/** Every "...", “...” and «...» span, from left to right. Spans do not nest. */
+function findQuoteSpans(text: string): QuoteSpan[] {
+  const spans: QuoteSpan[] = [];
+  const neverCloses = new Set<string>();
+  for (let i = 0; i < text.length; i += 1) {
+    const closing = CLOSING_QUOTE[text.charAt(i)];
+    if (closing === undefined || neverCloses.has(closing)) continue;
+    if (closing === '"' && isInchMark(text, i)) continue;
+    const end = text.indexOf(closing, i + 1);
+    if (end === -1) {
+      neverCloses.add(closing);
+      continue;
+    }
+    spans.push({ start: i, end: end + 1 });
+    i = end;
+  }
+  return spans;
+}
+
+/** Quoted spans long enough to be checked. */
+function longQuotes(marked: string): Array<QuoteSpan & { text: string }> {
+  return findQuoteSpans(marked)
+    .map((span) => ({ ...span, text: cleanMarkedText(marked.slice(span.start + 1, span.end - 1)) }))
+    .filter((quote) => quote.text.length >= MIN_QUOTE_LENGTH);
+}
+
+function countUrls(marks: SourceMark[]): number {
+  return new Set(marks.map((m) => m.url)).size;
+}
+
+/** The source of a text as a whole: an inline link, then a reference call, then a bare URL. */
+function mainSourceUrl(marks: SourceMark[]): string {
+  const first = (kind: Source['kind']) => marks.find((m) => m.kind === kind);
+  return (first('inline') ?? first('reference') ?? first('bare'))?.url ?? '';
+}
+
+/** The source of one quote in a text that cites several. */
+function quoteSourceUrl(marked: string, quote: QuoteSpan, quotes: QuoteSpan[], marks: SourceMark[]): string {
+  const around = marks.find((m) => m.start < quote.start && m.end >= quote.end);
+  if (around) return around.url;
+
+  CITED_NEXT_RX.lastIndex = quote.end;
+  if (CITED_NEXT_RX.test(marked)) {
+    const next = marks.find((m) => m.start >= quote.end);
+    if (next) return next.url;
+  }
+  if (quotes.length === 1) return mainSourceUrl(marks);
+
+  const before = marks.filter((m) => m.start < quote.start).at(-1);
+  const after = marks.find((m) => m.start >= quote.end);
+  const sourcesComeFirst = (marks[0]?.start ?? 0) < (quotes[0]?.start ?? 0);
+  return (sourcesComeFirst ? (before ?? after) : (after ?? before))?.url ?? '';
+}
+
+function splitSentences(marked: string): string[] {
+  const quotes = findQuoteSpans(marked);
+  const sentences: string[] = [];
+  let from = 0;
+  let q = 0;
+  for (const m of marked.matchAll(SENTENCE_END_RX)) {
+    const end = m.index + m[0].length;
+    // A full stop inside a quote ends a sentence of the quote, not of the text around it.
+    while (q < quotes.length && (quotes[q]?.end ?? 0) <= m.index) q += 1;
+    const quote = quotes[q];
+    if (quote && quote.start < m.index && end < quote.end) continue;
+    sentences.push(marked.slice(from, end));
+    from = end;
+  }
+  sentences.push(marked.slice(from));
+  return sentences.filter((s) => s.trim().length > 0);
+}
+
+/**
+ * Splits a line that cites several sources into parts that can be checked on their own. A sentence
+ * without a source belongs to the next one that has a source, or to the previous one when that
+ * one names its source first ("[The page](url) is clear. It says ...").
+ */
+function splitBySource(marked: string, sources: Source[]): string[] {
+  if (countUrls(findMarks(marked, sources)) < 2) return [marked];
+
+  const parts: string[] = [];
+  let pending = '';
+  let previousIsOpen = false;
+  for (const sentence of splitSentences(marked)) {
+    const lastMark = findMarks(sentence, sources).at(-1);
+    if (lastMark) {
+      parts.push(pending + sentence);
+      pending = '';
+      previousIsOpen = HAS_WORD_RX.test(sentence.slice(lastMark.end));
+    } else if (previousIsOpen) {
+      parts.push((parts.pop() ?? '') + sentence);
+    } else {
+      pending += sentence;
     }
   }
-  return quotes;
+  if (pending) {
+    // Nothing after these sentences cites a source. A quote falls back to the last source.
+    if (longQuotes(pending).length > 0) parts.push((parts.pop() ?? '') + pending);
+    else parts.push(pending);
+  }
+  return parts;
 }
 
 function buildClaim(claim: string, sourceUrl: string, quote?: string): ClaimInput {
@@ -117,17 +265,41 @@ function buildClaim(claim: string, sourceUrl: string, quote?: string): ClaimInpu
   return out;
 }
 
+function claimsOfPart(part: string, sources: Source[], riskyWords: string[]): ClaimInput[] {
+  const claimText = cleanMarkedText(part);
+  if (!HAS_WORD_RX.test(claimText)) return [];
+
+  const marks = findMarks(part, sources);
+  const quotes = longQuotes(part);
+  if (quotes.length > 0) {
+    const severalSources = countUrls(marks) > 1;
+    const claims = new Map<string, ClaimInput>();
+    for (const quote of quotes) {
+      const url = severalSources ? quoteSourceUrl(part, quote, quotes, marks) : mainSourceUrl(marks);
+      const key = `${url}\n${quote.text}`;
+      if (!claims.has(key)) claims.set(key, buildClaim(claimText, url, quote.text));
+    }
+    return [...claims.values()];
+  }
+
+  const sourceUrl = mainSourceUrl(marks);
+  const hasNumberOrRiskyWord =
+    extractNumbers(claimText).length > 0 || extractRiskyWords(claimText, riskyWords).length > 0;
+  return sourceUrl || hasNumberOrRiskyWord ? [buildClaim(claimText, sourceUrl)] : [];
+}
+
 /**
  * Extracts claims, quotes and source URLs from Markdown or plain prose.
  *
  * Each line is a segment. Fenced code, headings and reference or footnote definitions are
  * not claims. A segment's URL comes from an inline link, then a reference or footnote call
- * such as [1] or [^1], then a bare URL. Every quoted span of 10 or more characters in "...",
- * “...” or «...» becomes its own claim; a segment without one becomes a single claim when it
- * has a URL, a number or a risky word.
+ * such as [1] or [^1], then a bare URL. A segment that cites several sources is split at its
+ * sentence ends, and each part is read like a segment of its own. Every quoted span of 10 or
+ * more characters in "...", “...” or «...» becomes its own claim; a segment without one becomes
+ * a single claim when it has a URL, a number or a risky word.
  */
 export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT_RISKY_WORDS): ClaimInput[] {
-  const raw = String(text ?? '');
+  const raw = String(text ?? '').replace(MARK_CHARS_RX, ' ');
   if (!raw.trim()) return [];
 
   const refs = new Map<string, string>();
@@ -173,22 +345,10 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
     const segment = unquoted.replace(LIST_MARKER_RX, '').trim();
     if (segment.length < MIN_SEGMENT_LENGTH) continue;
 
-    const sourceUrl = findSourceUrl(segment, refs);
-    const claimText = cleanClaimText(segment, refs);
-    if (!HAS_WORD_RX.test(claimText)) continue;
-
-    const quotes = extractQuotes(claimText);
-    if (quotes.length > 0) {
-      for (const quote of quotes) {
-        claims.push(buildClaim(claimText, sourceUrl, quote));
-      }
-      continue;
-    }
-
-    const hasNumberOrRiskyWord =
-      extractNumbers(claimText).length > 0 || extractRiskyWords(claimText, riskyWords).length > 0;
-    if (sourceUrl || hasNumberOrRiskyWord) {
-      claims.push(buildClaim(claimText, sourceUrl));
+    const sources: Source[] = [];
+    const marked = markSources(segment, refs, sources);
+    for (const part of splitBySource(marked, sources)) {
+      claims.push(...claimsOfPart(part, sources, riskyWords));
     }
   }
 

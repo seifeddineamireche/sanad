@@ -115,3 +115,126 @@ describe('parseMarkdownClaims: structure', () => {
     assert.deepEqual(parseMarkdownClaims(''), []);
   });
 });
+
+describe('parseMarkdownClaims: several sources on one line', () => {
+  const DEFS = '\n\n[1]: https://a.example/\n[2]: https://b.example/\n[^3]: https://c.example/\n';
+  const pairs = (line: string) =>
+    parseMarkdownClaims(line + DEFS).map((c) => [c.quote ?? c.claim, c.sourceUrl]);
+
+  it('gives each quote the source of its own sentence', () => {
+    assert.deepEqual(pairs('It was "designed and built by 1889" [1]. The bridge "opened to all traffic" [2].'), [
+      ['designed and built by 1889', 'https://a.example/'],
+      ['opened to all traffic', 'https://b.example/']
+    ]);
+  });
+
+  it('uses the sentence, not the whole line, as the claim text', () => {
+    const claims = parseMarkdownClaims('It was "designed and built by 1889" [1]. The bridge "opened to all traffic" [2].' + DEFS);
+    assert.deepEqual(claims.map((c) => c.claim), [
+      'It was "designed and built by 1889".',
+      'The bridge "opened to all traffic".'
+    ]);
+  });
+
+  it('accepts the citation after the full stop, and full stops inside a quote', () => {
+    assert.deepEqual(pairs('"It opened. Then it closed." [1] "The bridge has 3.5 lanes. It is old."[^3] "A third long quote." [2]'), [
+      ['It opened. Then it closed.', 'https://a.example/'],
+      ['The bridge has 3.5 lanes. It is old.', 'https://c.example/'],
+      ['A third long quote.', 'https://b.example/']
+    ]);
+  });
+
+  it('separates two quotes with two citations inside one sentence', () => {
+    assert.deepEqual(pairs('It was "designed and built by 1889" [1] and "opened to all traffic" [2].'), [
+      ['designed and built by 1889', 'https://a.example/'],
+      ['opened to all traffic', 'https://b.example/']
+    ]);
+  });
+
+  it('follows the source when it comes before the quote', () => {
+    const line = '[Page A](https://a.example/x) says "the first long quote" and [page B](https://b.example/y) says "the second long quote".';
+    assert.deepEqual(pairs(line), [
+      ['the first long quote', 'https://a.example/x'],
+      ['the second long quote', 'https://b.example/y']
+    ]);
+    const sentences = '[Page A](https://a.example/x) is clear. It says "the first long quote". [Page B](https://b.example/y) says "the second long quote".';
+    assert.deepEqual(pairs(sentences), [
+      ['the first long quote', 'https://a.example/x'],
+      ['the second long quote', 'https://b.example/y']
+    ]);
+  });
+
+  it('lets a citation right after the quote win over an unrelated link', () => {
+    assert.deepEqual(pairs('[Gustave Eiffel](https://people.example/eiffel) called it "the tallest of them all" [1].'), [
+      ['the tallest of them all', 'https://a.example/']
+    ]);
+  });
+
+  it('keeps an abbreviation from cutting a quote off from its source', () => {
+    assert.deepEqual(pairs('"The first long quote", says Dr. Smith [1]. "The second long quote", says J. K. Doe et al. [2]'), [
+      ['The first long quote', 'https://a.example/'],
+      ['The second long quote', 'https://b.example/']
+    ]);
+  });
+
+  it('shares a source at the end of the line with the sentences before it', () => {
+    assert.deepEqual(pairs('It says "the first long quote". It adds "the second long quote" [1].'), [
+      ['the first long quote', 'https://a.example/'],
+      ['the second long quote', 'https://a.example/']
+    ]);
+    assert.deepEqual(pairs('"Quote number one" [2]. It says "the first long quote". It adds "the second long quote" [1].'), [
+      ['Quote number one', 'https://b.example/'],
+      ['the first long quote', 'https://a.example/'],
+      ['the second long quote', 'https://a.example/']
+    ]);
+  });
+
+  it('gives a trailing uncited quote the last source of the line', () => {
+    assert.deepEqual(pairs('"Quote number one" [1]. "Quote number two" [2]. It adds "quote number three".'), [
+      ['Quote number one', 'https://a.example/'],
+      ['Quote number two', 'https://b.example/'],
+      ['quote number three', 'https://b.example/']
+    ]);
+  });
+
+  it('splits claims without quotes too', () => {
+    assert.deepEqual(pairs('The tower was completed in 1889 [1]. The bridge opened in 1932 [2]. Both are popular.'), [
+      ['The tower was completed in 1889.', 'https://a.example/'],
+      ['The bridge opened in 1932.', 'https://b.example/']
+    ]);
+  });
+
+  it('understands Arabic sentence ends', () => {
+    assert.deepEqual(pairs('\u0647\u0644 \u0642\u0627\u0644 \u00AB\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 \u0627\u0644\u0627\u0648\u0644\u00BB [1]\u061F \u0646\u0639\u0645\u060C \u0648\u0642\u0627\u0644 \u00AB\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 \u0627\u0644\u062B\u0627\u0646\u064A\u00BB [2].'), [
+      ['\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 \u0627\u0644\u0627\u0648\u0644', 'https://a.example/'],
+      ['\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 \u0627\u0644\u062B\u0627\u0646\u064A', 'https://b.example/']
+    ]);
+  });
+
+  it('leaves a line that cites one source in one piece', () => {
+    assert.deepEqual(pairs('Built in 1889. It is 330 metres tall [1].'), [
+      ['Built in 1889. It is 330 metres tall.', 'https://a.example/']
+    ]);
+  });
+
+  it('does not take an image for a source', () => {
+    const claims = parseMarkdownClaims('![chart](https://img.example/c.png) The tower is 330 metres tall.');
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0]?.sourceUrl, undefined);
+  });
+
+  it('does not read an inch mark as the start of a quote', () => {
+    assert.deepEqual(pairs('The 27" model has "a very bright screen" [1].'), [['a very bright screen', 'https://a.example/']]);
+  });
+});
+
+describe('parseMarkdownClaims: hostile input', () => {
+  // Each of these took from 30 seconds to several minutes when a regular expression was quadratic.
+  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ']) {
+    it(`reads 100,000 characters of ${JSON.stringify(unit)} quickly`, () => {
+      const started = performance.now();
+      parseMarkdownClaims(`https://a.example/ https://b.example/ ${unit.repeat(100_000 / unit.length)}`);
+      assert.ok(performance.now() - started < 5000);
+    });
+  }
+});

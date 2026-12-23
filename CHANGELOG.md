@@ -9,6 +9,7 @@ First release.
 - Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
 - Whole-token quote matching.
 - Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.
+- A line that cites several sources is split at its sentence ends, so each quote is checked against its own source and not against the first URL of the line.
 - Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
 - Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page.
 - Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
