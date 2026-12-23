@@ -15,4 +15,5 @@ First release.
 - Wikipedia adapter reads the MediaWiki API, accepts mobile and `/w/index.php?title=` URLs, and falls back to the HTML page.
 - Generic web page adapter accepts HTML, plain text, Markdown and JSON, and rejects other content types.
 - Policy rules: banned phrases, domain allow and block lists, and uncited numbers or absolute wording.
+- Risky words in Arabic and other non-Latin alphabets are matched as whole words, so "أول" is found in "الأول" but not in "الأولاد". Arabic diacritics are ignored.
 - Zero runtime dependencies. Node.js 20 or later.

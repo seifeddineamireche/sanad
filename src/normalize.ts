@@ -19,6 +19,7 @@ export const DEFAULT_RISKY_WORDS = [
   'الوحيد',
   'الوحيدة',
   'أول',
+  'أولى',
   'أسرع',
   'أبداً',
   'مستحيل',
@@ -159,20 +160,35 @@ export function extractNumbers(text: string): string[] {
   return [...new Set(matches)];
 }
 
-export function extractRiskyWords(text: string, riskyWords: string[] = DEFAULT_RISKY_WORDS): string[] {
-  const lower = String(text || '').toLowerCase();
-  const hits: string[] = [];
-  for (const w of riskyWords) {
-    const escaped = w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const isAscii = /^[a-z0-9%\s]+$/i.test(w);
-    const rx = isAscii
-      ? new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, 'i')
-      : new RegExp(escaped, 'u');
-    if (rx.test(lower)) {
-      hits.push(w);
-    }
+// Scripts that are written without spaces: a word there has no visible boundary.
+const UNSPACED_SCRIPT_RX =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+// Arabic writes "and", "the", "for" and the possessive endings as part of the word, so "أول" also
+// has to be found in "الأول", "وأول" and "أولها", but not in "الأولاد" (the children).
+const ARABIC_PREFIX = '[\u0648\u0641]?(?:[\u0628\u0643\u0644]?\u0627\u0644|\u0644\u0644|[\u0628\u0643\u0644])?';
+const ARABIC_SUFFIX = '(?:\u0629|\u0647|\u0647\u0627|\u0647\u0645|\u0647\u0646|\u0647\u0645\u0627|\u064A\u0646|\u0648\u0646|\u0627\u062A|\u0627\u0646)?';
+
+function riskyWordPattern(word: string): RegExp {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (/^[a-z0-9%\s]+$/.test(word)) {
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`);
   }
-  return hits;
+  if (UNSPACED_SCRIPT_RX.test(word)) return new RegExp(escaped, 'u');
+  const inner = /\p{Script=Arabic}/u.test(word) ? `${ARABIC_PREFIX}${escaped}${ARABIC_SUFFIX}` : escaped;
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${inner}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
+}
+
+/**
+ * The risky words that occur in the text as whole words. Arabic diacritics and tatweel are ignored,
+ * and an Arabic word is also found with attached prefixes such as "ال" and "و" and with endings.
+ */
+export function extractRiskyWords(text: string, riskyWords: string[] = DEFAULT_RISKY_WORDS): string[] {
+  const plain = (value: string) => value.toLowerCase().replace(ARABIC_MARKS_RX, '');
+  const haystack = plain(String(text || ''));
+  return riskyWords.filter((word) => {
+    const needle = plain(word).trim();
+    return needle.length > 0 && riskyWordPattern(needle).test(haystack);
+  });
 }
 
 const STOPWORDS = new Set([

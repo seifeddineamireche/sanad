@@ -177,6 +177,34 @@ describe('kept helpers', () => {
     assert.deepEqual(extractRiskyWords('\u0647\u0630\u0627 \u0645\u0633\u062A\u062D\u064A\u0644', ['\u0645\u0633\u062A\u062D\u064A\u0644']), ['\u0645\u0633\u062A\u062D\u064A\u0644']);
   });
 
+  it('extractRiskyWords does not find an Arabic word inside another word', () => {
+    for (const text of ['يلعب الأولاد في الحديقة', 'هذه أولويات العمل', 'المواد الأولية', 'أولاد الحي']) {
+      assert.deepEqual(extractRiskyWords(text), [], text);
+    }
+  });
+
+  it('extractRiskyWords finds an Arabic word with prefixes, endings and diacritics', () => {
+    for (const text of ['هو الأول في العالم', 'وأول من وصل', 'كان أوّل رئيس', 'أولها في باريس', 'بأول رحلة', 'للأول مرة']) {
+      assert.deepEqual(extractRiskyWords(text), ['أول'], text);
+    }
+    assert.deepEqual(extractRiskyWords('هي المرة الأولى'), ['أولى']);
+    assert.deepEqual(extractRiskyWords('هذه مهمة مستحيلة'), ['مستحيل']);
+    for (const text of ['لن يحدث أبداً', 'لن يحدث أبدًا', 'لن يحدث أبدا.']) {
+      assert.deepEqual(extractRiskyWords(text), ['أبداً'], text);
+    }
+  });
+
+  it('extractRiskyWords uses word boundaries for other alphabets, and none for scripts without spaces', () => {
+    assert.deepEqual(extractRiskyWords('Это первый мост', ['первый']), ['первый']);
+    assert.deepEqual(extractRiskyWords('Это первыйдом', ['первый']), []);
+    assert.deepEqual(extractRiskyWords('La première tour', ['Première']), ['Première']);
+    assert.deepEqual(extractRiskyWords('这是世界上唯一的桥', ['唯一']), ['唯一']);
+  });
+
+  it('extractRiskyWords ignores an empty entry', () => {
+    assert.deepEqual(extractRiskyWords('Any text', ['', ' ']), []);
+  });
+
   it('findClosestSnippet returns the sentence with the most overlap', () => {
     const page = 'Bananas are yellow fruit grown in warm regions. The bridge was designed by Harlan Voss in 1930. Cats sleep a lot.';
     const snippet = findClosestSnippet(page, 'The bridge was designed by Ada Quill');
