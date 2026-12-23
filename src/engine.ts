@@ -5,6 +5,7 @@ import {
   containsQuoteParts,
   DEFAULT_RISKY_WORDS,
   findClosestSnippet,
+  hasBracketedFigure,
   normalizeForMatch,
   splitAtOmissions,
   type MatchOptions
@@ -58,6 +59,8 @@ export function resolvePolicy(partial?: Partial<VerificationPolicy>): Verificati
 interface PageText {
   text: string;
   normalized: string;
+  /** The same with numbers in brackets kept, for quotes that have one. */
+  withFigures?: string;
 }
 
 interface LoadedPage {
@@ -67,11 +70,25 @@ interface LoadedPage {
   loadFallback?: () => Promise<PageText>;
 }
 
-/** The host that a source was read from, when it redirected to another one. "www." is no difference. */
-function otherHost(sourceUrl: string, finalUrl: string | undefined): string | undefined {
-  const final = finalUrl === undefined ? null : hostOf(finalUrl);
-  const bare = (host: string | null) => host?.replace(/^www\./, '');
-  return final && bare(final) !== bare(hostOf(sourceUrl)) ? final : undefined;
+interface Redirect {
+  finalUrl: string;
+  host: string;
+  /** Only "www." was added or removed. */
+  sameSite: boolean;
+}
+
+/** Where a source was read from, when it redirected to another host. */
+function redirectOf(sourceUrl: string, finalUrl: string | undefined): Redirect | undefined {
+  const cited = hostOf(sourceUrl);
+  const host = finalUrl === undefined ? null : hostOf(finalUrl);
+  if (finalUrl === undefined || !host || host === cited) return undefined;
+  const bare = (name: string) => name.replace(/^www\./, '');
+  return { finalUrl, host, sameSite: cited !== null && bare(host) === bare(cited) };
+}
+
+/** What the report says about a redirect. One to the same site is not worth a word. */
+function redirectNote(redirect: Redirect | undefined): string {
+  return redirect && !redirect.sameSite ? ` The source redirects to ${redirect.host}.` : '';
 }
 
 function errorMessage(err: unknown): string {
@@ -148,8 +165,11 @@ export async function verifyOutput(
   // The domain lists also hold for the host that a source redirects to, because that is the page the
   // evidence comes from. A caller who replaced the rules without this one has turned it off.
   const domainRule = rules.find((rule) => rule.id === domainAccessPolicyRule.id);
-  const redirectError = (item: ClaimInput, index: number, finalUrl: string): string | undefined => {
-    const findings = domainRule?.evaluate({ claims: [{ ...item, sourceUrl: finalUrl }] }, policy) ?? [];
+  const redirectError = (item: ClaimInput, index: number, redirect: Redirect): string | undefined => {
+    // The cited host has passed the allowlist, and "www." does not make it another site. A blocked
+    // "www." host stays blocked.
+    const lists = redirect.sameSite ? { ...policy, allowedDomains: [] } : policy;
+    const findings = domainRule?.evaluate({ claims: [{ ...item, sourceUrl: redirect.finalUrl }] }, lists) ?? [];
     const finding = findings.find((f) => f.claimIndex === 0 && f.severity === 'error');
     if (!finding) return undefined;
     const message = `The cited URL redirects. ${finding.message}`;
@@ -213,10 +233,13 @@ export async function verifyOutput(
 
     const needle = hasQuote ? quote : claim;
     const cutParts = hasQuote && policy.allowOmissions ? splitAtOmissions(needle) : [];
-    const parts = (cutParts.length > 0 ? cutParts : [needle]).map((part) => normalizeForMatch(part, matchOptions));
+    // "[500]" in a quote may be a figure, so it is compared and not removed like a citation marker.
+    const bracketedFigures = hasBracketedFigure(needle);
+    const needleOptions: MatchOptions = { ...matchOptions, bracketedFigures };
+    const parts = (cutParts.length > 0 ? cutParts : [needle]).map((part) => normalizeForMatch(part, needleOptions));
     const inParts = parts.length > 1;
     // Each part has to be long enough on its own: a few common words can be found on any page.
-    const needleLength = Math.min(...parts.map((part) => part.replace(/ /g, '').length));
+    const needleLength = Math.min(...parts.map((part) => part.replace(/[ _]/g, '').length));
     if (needleLength < policy.minQuoteLength) {
       return result(
         'REJECTED_QUOTE_NOT_FOUND',
@@ -224,30 +247,33 @@ export async function verifyOutput(
       );
     }
 
-    const mode = policy.exactArabic ? '\nexactArabic' : '';
+    const mode = (policy.exactArabic ? '\nexactArabic' : '') + (bracketedFigures ? '\nbracketedFigures' : '');
     const cacheKey = createHash('sha256').update(`${sourceUrl}\n${parts.join('\n...\n')}${mode}`).digest('hex');
     const cached = useCache ? cache?.get(cacheKey) : undefined;
     if (cached) {
-      const error = cached.finalUrl === undefined ? undefined : redirectError(item, index, cached.finalUrl);
+      const redirect = redirectOf(sourceUrl, cached.finalUrl);
+      const error = redirect && redirectError(item, index, redirect);
       if (error) return result('REJECTED_POLICY_VIOLATION', error);
-      const host = otherHost(sourceUrl, cached.finalUrl);
       return result(
         'VERIFIED',
-        `${subject} matched an earlier verified result in the cache.${host ? ` The source redirects to ${host}.` : ''}`,
+        `${subject} matched an earlier verified result in the cache.${redirectNote(redirect)}`,
         { method: 'cache' }
       );
     }
 
-    const isOn = (page: PageText): boolean => containsQuoteParts(page.normalized, parts, MAX_OMISSION_LENGTH);
+    const isOn = (page: PageText): boolean => {
+      const normalized = bracketedFigures
+        ? (page.withFigures ??= normalizeForMatch(page.text, needleOptions))
+        : page.normalized;
+      return containsQuoteParts(normalized, parts, MAX_OMISSION_LENGTH);
+    };
 
     try {
       const page = await loadPage(sourceUrl);
-      const host = otherHost(sourceUrl, page.finalUrl);
-      if (host && page.finalUrl !== undefined) {
-        const error = redirectError(item, index, page.finalUrl);
-        if (error) return result('REJECTED_POLICY_VIOLATION', error, { method: page.method });
-      }
-      const redirected = host ? ` The source redirects to ${host}.` : '';
+      const redirect = redirectOf(sourceUrl, page.finalUrl);
+      const error = redirect && redirectError(item, index, redirect);
+      if (error) return result('REJECTED_POLICY_VIOLATION', error, { method: page.method });
+      const redirected = redirectNote(redirect);
       let searched = page.main;
       let method: string | undefined;
 
@@ -264,7 +290,7 @@ export async function verifyOutput(
         cache?.set(cacheKey, {
           url: sourceUrl,
           checkedAt: new Date().toISOString(),
-          ...(host ? { finalUrl: page.finalUrl } : {})
+          ...(redirect ? { finalUrl: redirect.finalUrl } : {})
         });
         const where = method === 'html_fallback' ? 'in the full HTML of the page' : `on the page (${method})`;
         const how = inParts

@@ -6,6 +6,7 @@ import {
   extractNumbers,
   extractRiskyWords,
   findClosestSnippet,
+  hasBracketedFigure,
   htmlToPlainText,
   normalizeForMatch,
   normalizeSpaces
@@ -115,6 +116,105 @@ describe('what counts as the same text', () => {
       for (const text of [page, quote]) assert.equal(normalizeForMatch(normalizeForMatch(text)), normalizeForMatch(text), text);
     }
   });
+});
+
+describe('figures that must not change', () => {
+  const on = (page: string, quote: string) => {
+    const options = { bracketedFigures: hasBracketedFigure(quote) };
+    return containsQuote(normalizeForMatch(page, options), normalizeForMatch(quote, options));
+  };
+  const groups: Record<string, { found: Array<[string, string]>; notFound: Array<[string, string]> }> = {
+    'two numbers next to each other are not one number': {
+      found: [
+        ['On May 3 200 protesters marched', '3 200 protesters marched'],
+        ['May 3, 200 protesters marched', '200 protesters marched'],
+        ['about 1,200,000 people', '1 200 000 people'],
+        ['about 1200000 people', '1 200 000 people'],
+        ['about 1\u00A0200\u00A0000 people', '1,200,000 people'],
+        ['about 1\u00A0200 people', '1 200 people'],
+        ['In 1932 200,000 people came', '200,000 people came'],
+        ['In 1932 200 000 people came', '200 000 people came'],
+        ['On May 3 200,000 people came', '200,000 people came']
+      ],
+      notFound: [
+        ['On May 3 200 protesters marched', '3200 protesters marched'],
+        ['On May 3 200 protesters marched', '3,200 protesters marched'],
+        ['Chapter 5 200 people attended', '5200 people attended'],
+        ['On May 3 200 000 marched', '3,200,000 marched'],
+        ['May 3, 200 protesters marched', '3 200 protesters marched'],
+        ['see pages 3-200 of it', '3200 of it'],
+        ['see pages 3-200 of it', '3 200 of it'],
+        ['about 1 200 people', '200 people'],
+        ['about 1 200\u00A0000 people', '200,000 people']
+      ]
+    },
+    'a sign is not lost': {
+      found: [
+        ['was -$5 million', 'was \u2212$5 million'],
+        ['was -$5 million', 'was $-5 million'],
+        ['was \u2212US$5 million', 'was -US$5 million'],
+        ['reached \u2212 40 degrees', 'reached -40 degrees'],
+        ['it was *\u22125* there', 'it was -5 there'],
+        ['error of \u00B1 5 percent', 'error of +/-5 percent'],
+        ['was 5 \u00B1 2 kg', 'was 5\u00B12 kg']
+      ],
+      notFound: [
+        ['was -$5 million', 'was $5 million'],
+        ['was \u2212\u20AC5 million', 'was \u20AC5 million'],
+        ['was -$5 million', '5 million'],
+        ['was $\u22125 million', 'was $5 million'],
+        ['was \u2212US$5 million', 'was US$5 million'],
+        ['reached \u2212 40 degrees', 'reached 40 degrees'],
+        ['reached \u201140 degrees', 'reached 40 degrees'],
+        ['it was *\u22125* there', 'it was 5 there'],
+        ['error of \u00B15 percent', 'error of 5 percent'],
+        ['error of \u00B1 5 percent', '5 percent'],
+        ['\u0628\u0644\u063A\u062A \u2212\u0665 \u062F\u0631\u062C\u0627\u062A', '\u0628\u0644\u063A\u062A 5 \u062F\u0631\u062C\u0627\u062A'],
+        ['costs < $5 now', 'costs > $5 now']
+      ]
+    },
+    'a dash that is no sign makes no difference': {
+      found: [
+        ['n \u2212 1 degrees of freedom', 'n - 1 degrees of freedom'],
+        ['so 10 \u2212 4 is 6', 'so 10 - 4 is 6'],
+        ['from 5%\u201310% now', 'from 5%-10% now'],
+        ['from 5 \u20AC\u201310 \u20AC now', 'from 5 \u20AC-10 \u20AC now'],
+        ['made **5**-10 cakes', 'made 5-10 cakes'],
+        ['it was cold \u2013 40 people came', '40 people came']
+      ],
+      notFound: []
+    },
+    'a point in front of a number counts': {
+      found: [['p < .05 here', 'p < 0.05 here']],
+      notFound: [
+        ['rose .5 percent', 'rose 5 percent'],
+        ['rose .5 percent', '5 percent'],
+        ['fell -.5 percent', 'fell 0.5 percent']
+      ]
+    },
+    'a number in brackets that stands apart is compared': {
+      found: [
+        ['killed [20] people', 'killed [20] people'],
+        ['killed 20 people', 'killed [20] people'],
+        ['short-term memory [13] and gated [7] networks', 'short-term memory [13] and gated [7] networks'],
+        ['built in 1889 by them', 'built in 1889[12] by them']
+      ],
+      notFound: [
+        ['killed [20] people', 'killed [500] people'],
+        ['killed people', 'killed [500] people'],
+        ['the number was [20]', 'the number was [500]'],
+        ['holds on [2, 45] only', 'holds on [3, 99] only'],
+        ['\u0642\u062A\u0644 [\u0662\u0660] \u0634\u062E\u0635\u0627', '\u0642\u062A\u0644 [\u0665\u0660\u0660] \u0634\u062E\u0635\u0627'],
+        ['in 1889 [12] people came', '12 people came']
+      ]
+    }
+  };
+  for (const [name, { found, notFound }] of Object.entries(groups)) {
+    it(name, () => {
+      for (const [page, quote] of found) assert.equal(on(page, quote), true, `${quote} | on: ${page}`);
+      for (const [page, quote] of notFound) assert.equal(on(page, quote), false, `${quote} | not on: ${page}`);
+    });
+  }
 });
 
 describe('containsQuote', () => {
@@ -304,6 +404,10 @@ describe('hostile pages', () => {
 });
 
 describe('kept helpers', () => {
+  it('normalizeSpaces keeps an exponent apart from the number', () => {
+    assert.equal(normalizeSpaces('held 10\u2076  cells on 5 m\u00B2'), 'held 10^6 cells on 5 m2');
+  });
+
   it('normalizeSpaces collapses whitespace', () => {
     assert.equal(normalizeSpaces('  a \n\t b  '), 'a b');
   });

@@ -320,6 +320,42 @@ describe('Wikipedia pages', () => {
   });
 });
 
+describe('changed figures', () => {
+  const verdictOf = async (page: string, quote: string) => {
+    const { fetchImpl } = mockFetch({ [PAGE]: html(`<html><body><p>${page}</p></body></html>`) });
+    const report = await verifyOutput({ text: `It says "${quote}" [1].\n\n[1]: ${PAGE}\n` }, testOptions(fetchImpl));
+    return report.claims[0]?.verdict;
+  };
+
+  it('are not verified, from the Markdown text to the report', async () => {
+    const page = [
+      'On May 3 200 protesters marched in the city.',
+      'The result was -$5 million this year.',
+      'The blast killed [20] people on Monday.',
+      'The dish held 10<sup>6</sup> cells in all.',
+      'About 1&nbsp;200&nbsp;000 people live there.'
+    ].join('</p><p>');
+    for (const quote of [
+      '3200 protesters marched in the city',
+      'The result was $5 million this year',
+      'The blast killed [500] people on Monday',
+      'The dish held 106 cells in all',
+      'About 200,000 people live there'
+    ]) {
+      assert.equal(await verdictOf(page, quote), 'REJECTED_QUOTE_NOT_FOUND', quote);
+    }
+    for (const quote of [
+      'On May 3 200 protesters marched in the city',
+      'The result was \u2212$5 million this year',
+      'The blast killed [20] people on Monday',
+      'The dish held 10\u2076 cells in all',
+      'About 1,200,000 people live there'
+    ]) {
+      assert.equal(await verdictOf(page, quote), 'VERIFIED', quote);
+    }
+  });
+});
+
 describe('sources that redirect', () => {
   const FINAL = 'https://hoax.example/story';
   const routes: MockRoutes = { [PAGE]: { location: FINAL }, [FINAL]: html(ENGLISH) };
@@ -349,6 +385,26 @@ describe('sources that redirect', () => {
       assert.equal(result.decision, 'BLOCK');
     }
     assert.equal((await verdictOf({ allowedDomains: ['news.example.org', 'hoax.example'] })).verdict, 'VERIFIED');
+  });
+
+  it('applies the blocklist, and not the allowlist, when only "www." was added or removed', async () => {
+    const bare = 'https://example.org/a';
+    const www = 'https://www.example.org/b';
+    for (const [from, to] of [[bare, www], [www, bare]] as const) {
+      const blocked = new URL(to).hostname;
+      const same: MockRoutes = { [from]: { location: to }, [to]: html(ENGLISH) };
+      const cache = new Map<string, { url: string; checkedAt: string; finalUrl?: string }>();
+      const check = async (policy: Partial<VerificationPolicy>) =>
+        (await run([claim(GOOD_QUOTE, { sourceUrl: from })], same, { cache }, policy)).report.claims[0]!;
+
+      assert.equal((await check({ allowedDomains: [new URL(from).hostname] })).verdict, 'VERIFIED');
+      const cached = await check({ blockedDomains: [blocked] });
+      assert.equal(cached.verdict, 'REJECTED_POLICY_VIOLATION');
+      cache.clear();
+      const fetched = await check({ blockedDomains: [blocked] });
+      assert.equal(fetched.verdict, 'REJECTED_POLICY_VIOLATION');
+      assert.match(fetched.reason, /is on the policy blocklist/);
+    }
   });
 
   it('applies them to a cached result too', async () => {

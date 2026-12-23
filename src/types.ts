@@ -145,7 +145,8 @@ export interface VerifyOptions {
   /**
    * Verified results kept across runs. The key is the sha256 hex of
    * `sourceUrl + '\n' + normalizeForMatch(needle)`. With `exactArabic` the text ends in
-   * `'\nexactArabic'`, so that a result of the looser comparison is not reused. A quote checked
+   * `'\nexactArabic'`, so that a result of the looser comparison is not reused, and for a quote with
+   * a number in brackets it ends in `'\nbracketedFigures'`. A quote checked
    * in parts because of `allowOmissions` has its normalized parts joined by `'\n...\n'`.
    * `finalUrl` is set when the source redirected to another host.
    */
