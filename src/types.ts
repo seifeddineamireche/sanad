@@ -30,6 +30,11 @@ export interface VerificationPolicy {
   riskyWords: string[];
   /** Tell ى from ي and ة from ه when a quote is compared with a page. Default false. */
   exactArabic?: boolean;
+  /**
+   * Accept a quote with omission marks ("first part ... second part") when each part is on the
+   * page word for word, in order and close together. Default false.
+   */
+  allowOmissions?: boolean;
 }
 
 export interface VerificationInput {
@@ -134,7 +139,8 @@ export interface VerifyOptions {
   /**
    * Verified results kept across runs. The key is the sha256 hex of
    * `sourceUrl + '\n' + normalizeForMatch(needle)`. With `exactArabic` the text ends in
-   * `'\nexactArabic'`, so that a result of the looser comparison is not reused.
+   * `'\nexactArabic'`, so that a result of the looser comparison is not reused. A quote checked
+   * in parts because of `allowOmissions` has its normalized parts joined by `'\n...\n'`.
    */
   cache?: Map<string, { url: string; checkedAt: string }>;
   /** Read hits from `cache`. Default true. Verified results are written to `cache` either way. */

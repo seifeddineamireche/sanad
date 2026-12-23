@@ -285,6 +285,12 @@ describe('inputs', () => {
     assert.equal(await main(['check', 'a.md', '--exact-arabic'], setup({ files, routes }).deps), 1);
   });
 
+  it('--allow-omissions accepts "..." inside a quote', async () => {
+    const files = { 'a.md': `It is "The Aurora Bridge ... cantilever bridge" ${PAGE}\n` };
+    assert.equal(await main(['check', 'a.md'], setup({ files }).deps), 1);
+    assert.equal(await main(['check', 'a.md', '--allow-omissions'], setup({ files }).deps), 0);
+  });
+
   it('--allow-private-hosts lets a localhost source be checked', async () => {
     const md = 'The bridge is described as "a steel cantilever bridge" at http://localhost:8080/bridge today.\n';
     const routes: MockRoutes = { 'http://localhost:8080/bridge': html(PAGE_HTML) };

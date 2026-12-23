@@ -224,6 +224,69 @@ describe('exactArabic', () => {
   });
 });
 
+describe('allowOmissions', () => {
+  const filler = (length: number) => 'word '.repeat(length / 5);
+  const routes: MockRoutes = {
+    [PAGE]: html(
+      `<p>The tower was designed by two engineers and it was built by a large team of workers.</p><p>${filler(600)}</p><p>Painters return to it every seven years.</p>`
+    )
+  };
+  const on = { allowOmissions: true };
+  const verdictOf = async (quote: string, policy?: Partial<VerificationPolicy>) =>
+    (await run([claim(quote)], routes, {}, policy)).report.claims[0]!;
+
+  it('is off by default', async () => {
+    assert.equal((await verdictOf('The tower was designed ... by a large team')).verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+
+  for (const mark of ['...', '\u2026', '[...]', '[\u2026]', '(...)', '. . .', '....']) {
+    it(`accepts ${mark} between two parts and says so`, async () => {
+      const result = await verdictOf(`The tower was designed ${mark} by a large team`, on);
+      assert.equal(result.verdict, 'VERIFIED');
+      assert.match(result.reason, /2 parts.*not checked/);
+    });
+  }
+
+  it('ignores a mark at the start or the end', async () => {
+    const result = await verdictOf('... designed by two engineers ...', on);
+    assert.equal(result.verdict, 'VERIFIED');
+    assert.match(result.reason, /word for word/);
+  });
+
+  it('rejects parts in another order, parts far apart and a part that is not on the page', async () => {
+    for (const quote of [
+      'by a large team of workers ... The tower was designed',
+      'by a large team of workers ... Painters return to it',
+      'The tower was designed ... by a small team of robots',
+      'The tower was designed by two ... designed by two engineers'
+    ]) {
+      assert.equal((await verdictOf(quote, on)).verdict, 'REJECTED_QUOTE_NOT_FOUND', quote);
+    }
+  });
+
+  it('rejects a part that is too short, and a quote that is only a mark', async () => {
+    const result = await verdictOf('The tower ... by a large team of workers', on);
+    assert.equal(result.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    assert.match(result.reason, /too short/);
+    assert.match((await verdictOf('... \u2026 ...', on)).reason, /too short/);
+  });
+
+  it('finds a later place when the first one is too far from the next part', async () => {
+    const twice = { [PAGE]: html(`<p>a common opening phrase ${filler(600)} a common opening phrase then the real ending here</p>`) };
+    const { report } = await run([claim('a common opening phrase ... the real ending here')], twice, {}, on);
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
+  it('does not pass a result found in parts to a check without the option', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    const quote = 'The tower was designed ... by a large team';
+    await run([claim(quote)], routes, { cache }, on);
+    assert.equal(cache.size, 1);
+    const { report } = await run([claim(quote)], routes, { cache });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+});
+
 describe('Wikipedia pages', () => {
   const wikiUrl = 'https://en.wikipedia.org/wiki/Aurora_Bridge';
   const wikiRoutes: MockRoutes = {

@@ -7,6 +7,7 @@ First release.
 - `verifyOutput`: checks each claim's quote against the page it cites and returns a verdict per claim, a decision (PASS, WARN or BLOCK) and a score.
 - `sanad` command line tool: `sanad check [files...]`, with `--format`, `--fail-on`, `--policy`, `--allow-domain`, `--block-domain`, `--lenient`, `--timeout`, `--allow-private-hosts` and `--quiet`. Exit codes 0, 1 and 2.
 - Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
+- `allowOmissions` policy option and `--allow-omissions` flag, off by default: a quote with `...`, `…` or `[...]` is verified when each part is on the page word for word, in order and close together.
 - `exactArabic` policy option and `--exact-arabic` flag, off by default: ى and ي, and ة and ه, are compared as different letters.
 - Whole-token quote matching.
 - A quote that is wrapped over several lines of a paragraph is read as one quote, and a source on the line after it is found.

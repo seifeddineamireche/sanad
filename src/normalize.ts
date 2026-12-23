@@ -88,6 +88,45 @@ export function containsQuote(normalizedPage: string, normalizedQuote: string): 
   return ` ${normalizedPage} `.includes(` ${normalizedQuote} `);
 }
 
+// "...", "…", ". . .", and the same in square or round brackets.
+const OMISSION_RX = /\[\s*(?:\.{3,}|…|\. \. \.)\s*\]|\(\s*(?:\.{3,}|…|\. \. \.)\s*\)|\.{3,}|…|\. \. \./g;
+
+/** The parts of a quote around its omission marks, without empty ones. */
+export function splitAtOmissions(quote: string): string[] {
+  return String(quote ?? '')
+    .split(OMISSION_RX)
+    .filter((part) => /[\p{L}\p{N}]/u.test(part));
+}
+
+/**
+ * True when every part appears in the page as whole tokens, in the given order, with at most
+ * `maxGap` characters between the end of one part and the start of the next.
+ * All arguments must already be outputs of normalizeForMatch.
+ */
+export function containsQuoteParts(normalizedPage: string, normalizedParts: string[], maxGap: number): boolean {
+  if (normalizedParts.length === 0 || normalizedParts.some((part) => !part)) return false;
+  const page = ` ${normalizedPage} `;
+
+  // Ends of the places where the parts so far were found in order, in ascending order.
+  let ends: number[] | undefined;
+  for (const part of normalizedParts) {
+    const found: number[] = [];
+    let e = 0;
+    for (let at = page.indexOf(` ${part} `); at !== -1; at = page.indexOf(` ${part} `, at + 1)) {
+      if (ends) {
+        // The nearest earlier end leaves the smallest gap.
+        while (e + 1 < ends.length && (ends[e + 1] as number) <= at) e += 1;
+        const gap = at - (ends[e] ?? Infinity);
+        if (!(gap >= 0 && gap <= maxGap)) continue;
+      }
+      found.push(at + part.length + 1);
+    }
+    if (found.length === 0) return false;
+    ends = found;
+  }
+  return true;
+}
+
 export function normalizeSpaces(input: string): string {
   return String(input || '')
     .normalize('NFKC')

@@ -40,6 +40,7 @@ Options:
   --block-domain <domain>         Block this domain (repeatable)
   --lenient                       Do not reject claims that have no source
   --exact-arabic                  Tell ى from ي and ة from ه in quotes
+  --allow-omissions               Accept "..." inside a quote; check each part
   --timeout <ms>                  Timeout of each HTTP request
   --allow-private-hosts           Allow private and loopback addresses
   -q, --quiet                     Print only the summary line (text format)
@@ -246,6 +247,7 @@ async function run(argv: string[], deps: CliDeps): Promise<number> {
         'block-domain': { type: 'string', multiple: true },
         lenient: { type: 'boolean' },
         'exact-arabic': { type: 'boolean' },
+        'allow-omissions': { type: 'boolean' },
         timeout: { type: 'string' },
         'allow-private-hosts': { type: 'boolean' },
         quiet: { type: 'boolean', short: 'q' },
@@ -300,6 +302,7 @@ async function run(argv: string[], deps: CliDeps): Promise<number> {
   const flagPolicy: Partial<VerificationPolicy> = {};
   if (values.lenient) flagPolicy.strictMode = false;
   if (values['exact-arabic']) flagPolicy.exactArabic = true;
+  if (values['allow-omissions']) flagPolicy.allowOmissions = true;
   const allow = values['allow-domain'];
   if (allow && allow.length > 0) flagPolicy.allowedDomains = allow;
   const block = values['block-domain'];

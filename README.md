@@ -73,6 +73,7 @@ sanad: BLOCK - 1 of 2 claims verified (score 50/100)
 | `--block-domain <d>` | Block these source domains. Repeatable. |
 | `--lenient` | Sets `strictMode` to false. |
 | `--exact-arabic` | Sets `exactArabic` to true. |
+| `--allow-omissions` | Sets `allowOmissions` to true. |
 | `--timeout <ms>` | Timeout of each HTTP request. |
 | `--allow-private-hosts` | Allow sources on private addresses. Only for trusted local testing. |
 | `-q`, `--quiet` | Print only the summary line (text format). |
@@ -169,6 +170,17 @@ Pass a `policy` in the input, or `--policy file.json` on the command line. Missi
 | `bannedPhrases` | `[]` | `{ phrase, reason }` entries; a phrase found in the text or a claim is an error. |
 | `riskyWords` | built-in list | Absolute words such as "never" or "only"; an uncited claim containing one gets a warning. |
 | `exactArabic` | `false` | Tell ى from ي and ة from ه when a quote is compared with a page. |
+| `allowOmissions` | `false` | Accept a quote that leaves out text (see below). |
+
+### Quotes that leave out text
+
+By default a quote such as "designed the tower ... by 1889" is rejected, because those words are not next to each other on the page. With `allowOmissions` (`--allow-omissions`) the quote is cut at `...`, `…`, `[...]` or `(...)` and it is verified when:
+
+- every part is on the page word for word, and has at least `minQuoteLength` characters;
+- the parts are in the same order as in the quote;
+- at most 500 normalized characters are left out between two parts.
+
+The reason in the report then says that the quote was found in parts. sanad does not check whether the omitted text changes the meaning ("was not ... guilty"), so read such quotes yourself. That is why the option is off by default.
 
 ## Arabic and Unicode matching
 

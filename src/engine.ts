@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { DEFAULT_SOURCE_ADAPTERS, SourceAdapterRegistry } from './adapters.js';
 import {
-  containsQuote,
+  containsQuoteParts,
   DEFAULT_RISKY_WORDS,
   findClosestSnippet,
   normalizeForMatch,
+  splitAtOmissions,
   type MatchOptions
 } from './normalize.js';
 import { DEFAULT_USER_AGENT, defaultLookup, isSafeHttpUrl } from './net.js';
@@ -30,8 +31,12 @@ export const DEFAULT_POLICY: VerificationPolicy = {
   blockedDomains: [],
   bannedPhrases: [],
   riskyWords: [...DEFAULT_RISKY_WORDS],
-  exactArabic: false
+  exactArabic: false,
+  allowOmissions: false
 };
+
+/** Longest text, in normalized characters, that an omission mark in a quote may stand for. */
+export const MAX_OMISSION_LENGTH = 500;
 
 export function resolvePolicy(partial?: Partial<VerificationPolicy>): VerificationPolicy {
   return {
@@ -43,7 +48,8 @@ export function resolvePolicy(partial?: Partial<VerificationPolicy>): Verificati
     blockedDomains: [...(partial?.blockedDomains ?? DEFAULT_POLICY.blockedDomains)],
     bannedPhrases: [...(partial?.bannedPhrases ?? DEFAULT_POLICY.bannedPhrases)],
     riskyWords: [...(partial?.riskyWords ?? DEFAULT_POLICY.riskyWords)],
-    exactArabic: partial?.exactArabic ?? DEFAULT_POLICY.exactArabic
+    exactArabic: partial?.exactArabic ?? DEFAULT_POLICY.exactArabic,
+    allowOmissions: partial?.allowOmissions ?? DEFAULT_POLICY.allowOmissions
   };
 }
 
@@ -184,33 +190,38 @@ export async function verifyOutput(
     }
 
     const needle = hasQuote ? quote : claim;
-    const normalizedNeedle = normalizeForMatch(needle, matchOptions);
-    const needleLength = normalizedNeedle.replace(/ /g, '').length;
+    const cutParts = hasQuote && policy.allowOmissions ? splitAtOmissions(needle) : [];
+    const parts = (cutParts.length > 0 ? cutParts : [needle]).map((part) => normalizeForMatch(part, matchOptions));
+    const inParts = parts.length > 1;
+    // Each part has to be long enough on its own: a few common words can be found on any page.
+    const needleLength = Math.min(...parts.map((part) => part.replace(/ /g, '').length));
     if (needleLength < policy.minQuoteLength) {
       return result(
         'REJECTED_QUOTE_NOT_FOUND',
-        `${subject} is too short to check: ${needleLength} characters after normalization, the minimum is ${policy.minQuoteLength}.`
+        `${inParts ? 'A part of the quote' : subject} is too short to check: ${needleLength} characters after normalization, the minimum is ${policy.minQuoteLength}.`
       );
     }
 
     const mode = policy.exactArabic ? '\nexactArabic' : '';
-    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${normalizedNeedle}${mode}`).digest('hex');
+    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${parts.join('\n...\n')}${mode}`).digest('hex');
     if (useCache && cache?.has(cacheKey)) {
       return result('VERIFIED', `${subject} matched an earlier verified result in the cache.`, {
         method: 'cache'
       });
     }
 
+    const isOn = (page: PageText): boolean => containsQuoteParts(page.normalized, parts, MAX_OMISSION_LENGTH);
+
     try {
       const page = await loadPage(sourceUrl);
       let searched = page.main;
       let method: string | undefined;
 
-      if (containsQuote(page.main.normalized, normalizedNeedle)) {
+      if (isOn(page.main)) {
         method = page.method;
       } else if (page.loadFallback) {
         searched = await page.loadFallback();
-        if (containsQuote(searched.normalized, normalizedNeedle)) {
+        if (isOn(searched)) {
           method = 'html_fallback';
         }
       }
@@ -218,15 +229,18 @@ export async function verifyOutput(
       if (method) {
         cache?.set(cacheKey, { url: sourceUrl, checkedAt: new Date().toISOString() });
         const where = method === 'html_fallback' ? 'in the full HTML of the page' : `on the page (${method})`;
-        return result('VERIFIED', `${subject} found word for word ${where}.`, { method });
+        const how = inParts
+          ? `found in ${parts.length} parts, in order, ${where}. The text left out between them was not checked.`
+          : `found word for word ${where}.`;
+        return result('VERIFIED', `${subject} ${how}`, { method });
       }
 
       const closestSnippet = findClosestSnippet(searched.text, needle);
       if (hasQuote) {
-        return result('REJECTED_QUOTE_NOT_FOUND', `Quote is not on ${sourceUrl} word for word.`, {
-          method: page.method,
-          closestSnippet
-        });
+        const reason = inParts
+          ? `The ${parts.length} parts of the quote are not all on ${sourceUrl} word for word, in order and close together.`
+          : `Quote is not on ${sourceUrl} word for word.`;
+        return result('REJECTED_QUOTE_NOT_FOUND', reason, { method: page.method, closestSnippet });
       }
       return result(
         policy.strictMode ? 'REJECTED_QUOTE_NOT_FOUND' : 'UNSUPPORTED_CLAIM',
