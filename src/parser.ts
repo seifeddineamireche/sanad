@@ -24,6 +24,11 @@ const REF_CALL_RX = /\[(\^?[^\][]+)\](?![([:])/g;
 const CITATION_LABEL_RX = /^\^?\d+$/;
 const HAS_WORD_RX = /[\p{L}\p{N}]/u;
 const TRAILING_URL_PUNCTUATION = '.,;:!?\'';
+const THEMATIC_BREAK_RX = /^\s*(?:=+|(?:[-*_]\s*){3,})$/;
+const TABLE_ROW_RX = /^\s*\|/;
+const HARD_BREAK_RX = /(?: {2}|\\)$/;
+// Longest wrapped quote or sentence, in lines. It also bounds the work on hostile input.
+const MAX_WRAPPED_LINES = 40;
 const CLOSING_QUOTE: Readonly<Record<string, string>> = { '"': '"', '“': '”', '«': '»' };
 
 // While a line is analysed, each source in it is replaced by \uE000 <index> \uE001 <link text> \uE002,
@@ -40,6 +45,11 @@ const CITED_NEXT_RX = /["”»’'\s.,;:!?،؛؟)*_—–-]*(?:\(\s*)?\uE000\d+\
 // not start with a lowercase letter.
 const SENTENCE_END_RX =
   /(?<![.!?؟。…])[.!?؟。…]+["”»’')\]*_]*(?:\s*(?:\uE000\d+\uE001\uE002|\([^()\uE000]*(?:\uE000\d+\uE001[^()\uE000-\uE002]*\uE002[^()\uE000]*)+\)|\uE000\d+\uE001[^\uE000-\uE002]+\uE002(?=[.,;:)]*(?:$|\s+[^\p{L}\s])))[.,;:]*)*\s+(?=[^\p{Ll}\s])/gu;
+
+// A line that ends a sentence, or ends with "[1]", a bare URL or "([source](url))".
+const LINE_IS_COMPLETE_RX = /(?:[.!?؟。…:]["”»’')\]*_]*|\uE001\uE002[)\].,;*_]*|\uE002\)[.,;*_]*)$/;
+// What is left of a line that only names the source, once the source itself is taken out.
+const SOURCE_LABEL_RX = /^[^\p{L}\p{N}]*(?:(?:sources?|via|المصدر|مصدر)[^\p{L}\p{N}]*)?$/iu;
 
 interface Fence {
   char: string;
@@ -288,10 +298,131 @@ function claimsOfPart(part: string, sources: Source[], riskyWords: string[]): Cl
   return sourceUrl || hasNumberOrRiskyWord ? [buildClaim(claimText, sourceUrl)] : [];
 }
 
+interface BodyLine {
+  kind: 'text' | 'item' | 'row' | 'break';
+  text: string;
+  /** Blockquote depth. */
+  depth: number;
+  hardBreak: boolean;
+}
+
+function readBodyLine(line: string): BodyLine {
+  const prefix = BLOCKQUOTE_RX.exec(line)?.[0] ?? '';
+  const content = line.slice(prefix.length);
+  let kind: BodyLine['kind'] = 'text';
+  if (!content.trim() || HEADING_RX.test(content) || THEMATIC_BREAK_RX.test(content)) kind = 'break';
+  else if (TABLE_ROW_RX.test(content)) kind = 'row';
+  else if (LIST_MARKER_RX.test(content)) kind = 'item';
+  return {
+    kind,
+    text: content.replace(LIST_MARKER_RX, '').trim(),
+    depth: prefix.split('>').length - 1,
+    hardBreak: HARD_BREAK_RX.test(content)
+  };
+}
+
+/** The closing mark of a quote that starts in the text and does not end in it. */
+function openQuoteEnd(text: string): string | undefined {
+  const spans = findQuoteSpans(text);
+  let s = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const span = spans[s];
+    if (span && span.start === i) {
+      i = span.end - 1;
+      s += 1;
+      continue;
+    }
+    const closing = CLOSING_QUOTE[text.charAt(i)];
+    if (closing === undefined) continue;
+    if (closing !== '"') return closing;
+    if (!isInchMark(text, i) && /\S/.test(text.charAt(i + 1))) return closing;
+  }
+  return undefined;
+}
+
+/** True when the line ends a quote that an earlier line opened, rather than opening one itself. */
+function endsQuote(line: string, closing: string): boolean {
+  const at = line.indexOf(closing);
+  if (at <= 0) return false;
+  if (closing === '"') {
+    return /\S/.test(line.charAt(at - 1)) && !/[\p{L}\p{N}]/u.test(line.charAt(at + 1));
+  }
+  const opening = line.indexOf(closing === '”' ? '“' : '«');
+  return opening === -1 || opening > at;
+}
+
+/** True when `next` goes on with the sentence of `current`, or names the source of its claim. */
+function continuesLine(
+  current: string,
+  next: string,
+  hardBreak: boolean,
+  refs: Map<string, string>,
+  riskyWords: string[]
+): boolean {
+  const sources: Source[] = [];
+  const marked = markSources(current, refs, sources);
+  const cited = sources.length > 0;
+  const nextSources: Source[] = [];
+  const nextMarked = markSources(next, refs, nextSources);
+
+  if (!cited && nextSources.length > 0 && SOURCE_LABEL_RX.test(nextMarked.replace(MARK_RX, ''))) {
+    return claimsOfPart(marked, sources, riskyWords).length > 0;
+  }
+  if (hardBreak || LINE_IS_COMPLETE_RX.test(marked.trimEnd())) return false;
+  if (/^\p{Ll}/u.test(next)) return true;
+  // Nothing says that these two lines are one sentence, except a quote without a source next to a
+  // source without a quote.
+  return cited
+    ? nextSources.length === 0 && longQuotes(nextMarked).length > 0
+    : longQuotes(marked).length > 0;
+}
+
+/**
+ * The lines to read claims from. A line break inside a paragraph, a list item or a blockquote is
+ * only a wrap when a quote is still open there or when the next line goes on with the sentence;
+ * otherwise each line stays on its own.
+ */
+function joinWrappedLines(body: string[], refs: Map<string, string>, riskyWords: string[]): string[] {
+  const lines = body.map(readBodyLine);
+  const segments: string[] = [];
+
+  for (let i = 0; i < lines.length; ) {
+    const first = lines[i] as BodyLine;
+    let last = i;
+    let segment = first.text;
+    const limit = i + MAX_WRAPPED_LINES;
+    const isContinuation = (index: number): boolean =>
+      index < limit && lines[index]?.kind === 'text' && lines[index]?.depth === first.depth;
+
+    while ((first.kind === 'text' || first.kind === 'item') && isContinuation(last + 1)) {
+      let upTo = last;
+      const closing = openQuoteEnd(segment);
+      if (closing !== undefined) {
+        let end = last + 1;
+        while (isContinuation(end) && !lines[end]?.text.includes(closing)) end += 1;
+        if (isContinuation(end) && endsQuote(lines[end]?.text ?? '', closing)) upTo = end;
+      }
+      if (
+        upTo === last &&
+        continuesLine(segment, lines[last + 1]?.text ?? '', lines[last]?.hardBreak ?? false, refs, riskyWords)
+      ) {
+        upTo = last + 1;
+      }
+      if (upTo === last) break;
+      segment = [segment, ...lines.slice(last + 1, upTo + 1).map((l) => l.text)].join(' ');
+      last = upTo;
+    }
+
+    if (first.kind !== 'break') segments.push(segment);
+    i = last + 1;
+  }
+  return segments;
+}
+
 /**
  * Extracts claims, quotes and source URLs from Markdown or plain prose.
  *
- * Each line is a segment. Fenced code, headings and reference or footnote definitions are
+ * Each line is a segment, together with the lines it wraps onto. Fenced code, headings and reference or footnote definitions are
  * not claims. A segment's URL comes from an inline link, then a reference or footnote call
  * such as [1] or [^1], then a bare URL. A segment that cites several sources is split at its
  * sentence ends, and each part is read like a segment of its own. Every quoted span of 10 or
@@ -318,6 +449,7 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
       const info = line.slice((open[0] ?? '').length);
       if (!(marker.startsWith('`') && info.includes('`'))) {
         fence = { char: marker.charAt(0), length: marker.length };
+        body.push('');
         continue;
       }
     }
@@ -328,9 +460,13 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
       const url = URL_RX.exec(def[2] ?? '')?.[0];
       if (url) {
         if (label && !refs.has(label)) refs.set(label, cleanUrl(url));
+        body.push('');
         continue;
       }
-      if (label.startsWith('^')) continue;
+      if (label.startsWith('^')) {
+        body.push('');
+        continue;
+      }
     }
 
     body.push(line);
@@ -338,11 +474,7 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
 
   const claims: ClaimInput[] = [];
 
-  for (const line of body) {
-    const unquoted = line.replace(BLOCKQUOTE_RX, '');
-    if (HEADING_RX.test(unquoted)) continue;
-
-    const segment = unquoted.replace(LIST_MARKER_RX, '').trim();
+  for (const segment of joinWrappedLines(body, refs, riskyWords)) {
     if (segment.length < MIN_SEGMENT_LENGTH) continue;
 
     const sources: Source[] = [];

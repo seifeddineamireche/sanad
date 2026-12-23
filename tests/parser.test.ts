@@ -230,11 +230,88 @@ describe('parseMarkdownClaims: several sources on one line', () => {
 
 describe('parseMarkdownClaims: hostile input', () => {
   // Each of these took from 30 seconds to several minutes when a regular expression was quadratic.
-  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ']) {
+  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ', '"a\n', 'a\n', '\u201Ca b\n', '"long quoted text"\n']) {
     it(`reads 100,000 characters of ${JSON.stringify(unit)} quickly`, () => {
       const started = performance.now();
       parseMarkdownClaims(`https://a.example/ https://b.example/ ${unit.repeat(100_000 / unit.length)}`);
       assert.ok(performance.now() - started < 5000);
     });
   }
+});
+
+describe('parseMarkdownClaims: wrapped lines', () => {
+  const pairs = (text: string) => parseMarkdownClaims(text).map((c) => [c.quote ?? c.claim, c.sourceUrl]);
+
+  it('reads a quote that continues on the next lines', () => {
+    assert.deepEqual(pairs('It was "designed and built\nfrom 1887\nto 1889" according to [the page](https://a.example/).'), [
+      ['designed and built from 1887 to 1889', 'https://a.example/']
+    ]);
+    assert.deepEqual(pairs('\u00AB\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633\n\u0627\u0644\u0637\u0648\u064A\u0644\u00BB https://a.example/'), [
+      ['\u0627\u0644\u0627\u0642\u062A\u0628\u0627\u0633 \u0627\u0644\u0637\u0648\u064A\u0644', 'https://a.example/']
+    ]);
+  });
+
+  it('finds the source on the line after the quote, or before it', () => {
+    assert.deepEqual(pairs('It was "designed and built in 1889"\naccording to [the page](https://a.example/).'), [
+      ['designed and built in 1889', 'https://a.example/']
+    ]);
+    assert.deepEqual(pairs('According to [the page](https://a.example/) it was\n"designed and built in 1889".'), [
+      ['designed and built in 1889', 'https://a.example/']
+    ]);
+  });
+
+  it('attaches a line that holds only the citation', () => {
+    for (const citation of ['[1]', '[1].', 'https://a.example/', '([source](https://a.example/))', 'Source: https://a.example/', '\u2014 [The page](https://a.example/)']) {
+      assert.deepEqual(
+        pairs(`"It was designed and built in 1889."\n${citation}\n\n[1]: https://a.example/`),
+        [['It was designed and built in 1889.', 'https://a.example/']],
+        citation
+      );
+    }
+  });
+
+  it('joins wrapped lines inside a list item and a blockquote', () => {
+    assert.deepEqual(pairs('- It was "designed and\n  built in 1889" https://a.example/\n- It is "painted every\n  seven years" https://b.example/'), [
+      ['designed and built in 1889', 'https://a.example/'],
+      ['painted every seven years', 'https://b.example/']
+    ]);
+    assert.deepEqual(pairs('> "It was designed and\n> built in 1889"\n> https://a.example/'), [
+      ['It was designed and built in 1889', 'https://a.example/']
+    ]);
+  });
+
+  it('keeps lines with their own source apart', () => {
+    assert.deepEqual(pairs('Population is 5000 people https://a.example/\nrevenue is 40 million https://b.example/'), [
+      ['Population is 5000 people', 'https://a.example/'],
+      ['revenue is 40 million', 'https://b.example/']
+    ]);
+  });
+
+  it('keeps an introduction line out of the claim that follows it', () => {
+    assert.deepEqual(pairs('Key facts:\nThe tower was completed in 1889 https://a.example/'), [
+      ['The tower was completed in 1889', 'https://a.example/']
+    ]);
+    assert.deepEqual(pairs('Key facts\nThe tower was completed in 1889 https://a.example/'), [
+      ['The tower was completed in 1889', 'https://a.example/']
+    ]);
+  });
+
+  it('never joins across paragraphs, list items, headings, table rows or code', () => {
+    const second = 'built in 1889" https://a.example/';
+    for (const between of ['\n\n', '\n- ', '\n1. ', '\n# ', '\n| ', '\n```\ncode\n```\n', '\n---\n', '\n[9]: https://z.example/\n', '\n> ']) {
+      const quotes = parseMarkdownClaims(`It was "designed and${between}${second}`).map((c) => c.quote);
+      assert.ok(!quotes.includes('designed and built in 1889'), JSON.stringify(between));
+    }
+  });
+
+  it('does not join on an inch mark or on an opening quote that never closes', () => {
+    assert.deepEqual(pairs('One screen is 27" wide https://a.example/\nAnother is 32" wide https://b.example/'), [
+      ['One screen is 27" wide', 'https://a.example/'],
+      ['Another is 32" wide', 'https://b.example/']
+    ]);
+    assert.deepEqual(pairs('He said "hello and left https://a.example/\nShe said "a second long quote" https://b.example/'), [
+      ['He said "hello and left', 'https://a.example/'],
+      ['a second long quote', 'https://b.example/']
+    ]);
+  });
 });

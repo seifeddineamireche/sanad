@@ -107,7 +107,8 @@ Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ 
 - Fenced code blocks and headings are skipped.
 - List markers (`-`, `*`, `+`, a bullet, `1.` or `1)`) are removed. A line that starts with "2024 was ..." keeps its number.
 - Reference definitions (`[1]: https://...`) and footnotes (`[^1]: https://...`) are collected and are not claims.
-- Text is read line by line. The URL of a line is taken, in this order, from an inline link, from a reference or footnote call (`[1]`, `[^1]`), or from a bare URL. Trailing `.,;:!?)` is stripped. Images are not sources.
+- Text is read line by line. A wrapped line is joined to the one before it when a quote is still open, when it starts with a lowercase letter, when it only names the source, or when one of the two has a quote and the other its source. Lines are never joined across paragraphs, list items, table rows or headings.
+- The URL of a line is taken, in this order, from an inline link, from a reference or footnote call (`[1]`, `[^1]`), or from a bare URL. Trailing `.,;:!?)` is stripped. Images are not sources.
 - Each quoted span of 10 characters or more, in `"..."`, curly quotes or guillemets, becomes its own claim and gets the URL of its line. A line without a quote becomes one claim if it has a URL, a number or a risky word.
 - A line that cites more than one URL is split at its sentence ends, and each part is read as if it were a line of its own. A sentence without a URL goes with the next sentence that has one. When one part has several quotes and several URLs, a citation right after a quote belongs to that quote.
 - Text next to a quote is not checked: in a line that has a quote, only the quote is.
