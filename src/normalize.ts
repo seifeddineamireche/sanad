@@ -1,3 +1,5 @@
+import { NAMED_ENTITIES } from './entities.js';
+
 export const DEFAULT_RISKY_WORDS = [
   'only',
   'never',
@@ -100,41 +102,8 @@ const BLOCK_TAG_RX =
 const TAG_RX = /<[a-zA-Z!?/][^>]*>/g;
 const ENTITY_RX = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g;
 
-const NAMED_ENTITIES = new Map<string, string>([
-  ['nbsp', ' '],
-  ['amp', '&'],
-  ['quot', '"'],
-  ['apos', "'"],
-  ['lt', '<'],
-  ['gt', '>'],
-  ['ndash', '\u2013'],
-  ['mdash', '\u2014'],
-  ['minus', '\u2212'],
-  ['hellip', '\u2026'],
-  ['lsquo', '\u2018'],
-  ['rsquo', '\u2019'],
-  ['ldquo', '\u201C'],
-  ['rdquo', '\u201D'],
-  ['laquo', '\u00AB'],
-  ['raquo', '\u00BB'],
-  ['thinsp', '\u2009'],
-  ['ensp', '\u2002'],
-  ['emsp', '\u2003'],
-  ['shy', '\u00AD'],
-  ['zwnj', '\u200C'],
-  ['zwj', '\u200D'],
-  ['lrm', '\u200E'],
-  ['rlm', '\u200F'],
-  ['copy', '\u00A9'],
-  ['reg', '\u00AE'],
-  ['deg', '\u00B0'],
-  ['middot', '\u00B7'],
-  ['bull', '\u2022'],
-  ['times', '\u00D7'],
-  ['sect', '\u00A7'],
-  ['euro', '\u20AC'],
-  ['pound', '\u00A3']
-]);
+// What &#128; to &#159; mean: browsers read these numbers as windows-1252, so &#156; is "œ".
+const C1_AS_WINDOWS_1252 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
 
 function decodeEntity(
   match: string,
@@ -149,6 +118,7 @@ function decodeEntity(
   if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
     return '\uFFFD';
   }
+  if (code >= 0x80 && code <= 0x9f) return C1_AS_WINDOWS_1252.charAt(code - 0x80);
   return String.fromCodePoint(code);
 }
 

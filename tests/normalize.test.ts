@@ -127,6 +127,22 @@ describe('htmlToPlainText', () => {
     assert.ok(text.includes('First para & "quoted" \'x\' \'y\' <b> A B'));
   });
 
+  it('decodes the letters of other languages', () => {
+    const decode = (entities: string) => htmlToPlainText(`<p>${entities}</p>`);
+    assert.equal(decode('Le caf&eacute; a &eacute;t&eacute; invent&eacute;, &Agrave; No&euml;l, &oelig;uvre'), 'Le caf\u00E9 a \u00E9t\u00E9 invent\u00E9, \u00C0 No\u00EBl, \u0153uvre');
+    assert.equal(decode('Stra&szlig;e, ma&ntilde;ana, &Oslash;re'), 'Stra\u00DFe, ma\u00F1ana, \u00D8re');
+    assert.equal(decode('&Lstrok;&oacute;d&zacute;, &ccaron;esk&yacute;, I&gbreve;d&inodot;r'), '\u0141\u00F3d\u017A, \u010Desk\u00FD, I\u011Fd\u0131r');
+    assert.equal(decode('&alpha;&Omega; &Zcy;&dcy;'), '\u03B1\u03A9 \u0417\u0434');
+  });
+
+  it('keeps the case of a letter and leaves unknown names alone', () => {
+    assert.equal(htmlToPlainText('&Eacute;&eacute; &Dagger;&dagger; AT&T; &nosuchname;'), '\u00C9\u00E9 \u2021\u2020 AT&T; &nosuchname;');
+  });
+
+  it('decodes &#128; to &#159; as windows-1252, like a browser', () => {
+    assert.equal(htmlToPlainText('c&#156;ur l&#146;&#x8A;'), 'c\u0153ur l\u2019\u0160');
+  });
+
   it('turns block elements into line breaks', () => {
     const lines = text.split('\n').map((l) => l.trim());
     assert.ok(lines.includes('Second'));

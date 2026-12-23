@@ -46,6 +46,12 @@ describe('verdicts', () => {
     assert.equal(report.claims[0]?.verdict, 'VERIFIED');
   });
 
+  it('verifies a French quote on a page that writes its accents as entities', async () => {
+    const page = html('<p>Le caf&eacute; a &eacute;t&eacute; invent&eacute; ailleurs, au c&#156;ur de l&rsquo;Arabie.</p>');
+    const { report } = await run([claim('Le caf\u00E9 a \u00E9t\u00E9 invent\u00E9 ailleurs, au c\u0153ur de l\u2019Arabie')], { [PAGE]: page });
+    assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+  });
+
   it('does not match script text or comments', async () => {
     const { report } = await run([claim('Hidden script sentence for the test')]);
     assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');

@@ -8,6 +8,7 @@ First release.
 - `sanad` command line tool: `sanad check [files...]`, with `--format`, `--fail-on`, `--policy`, `--allow-domain`, `--block-domain`, `--lenient`, `--timeout`, `--allow-private-hosts` and `--quiet`. Exit codes 0, 1 and 2.
 - Arabic-aware matching: diacritics, tatweel, alef, yeh and teh marbuta variants and Arabic-Indic digits are folded before comparing.
 - Whole-token quote matching.
+- HTML entities for the letters of European languages (`&eacute;`, `&szlig;`, `&lstrok;`, `&alpha;` and so on) are decoded, and `&#128;` to `&#159;` are read as windows-1252, like a browser does.
 - Markdown parser: skips code blocks and headings, understands reference links and GFM footnotes, and makes one claim per quoted span of 10 characters or more.
 - A line that cites several sources is split at its sentence ends, so each quote is checked against its own source and not against the first URL of the line.
 - Network safety: private-address checks on every redirect hop and on DNS results, response size cap, redirect limit, timeouts and retries.
