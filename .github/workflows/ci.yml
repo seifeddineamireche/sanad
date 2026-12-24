@@ -57,5 +57,5 @@ jobs:
           cd "$TMP_DIR"
           npm init -y >/dev/null
           npm install --no-audit --no-fund "./$TARBALL"
-          node --input-type=module -e "import { verifyOutput } from 'sanad'; if (typeof verifyOutput !== 'function') process.exit(1); console.log('import ok');"
+          node --input-type=module -e "import { verifyOutput } from '@seifeddineamireche/sanad'; if (typeof verifyOutput !== 'function') process.exit(1); console.log('import ok');"
           npx --no-install sanad --version

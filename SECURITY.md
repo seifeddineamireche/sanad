@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-sanad is at version 0.1.0 and has not been released yet. Only the `main` branch is supported.
+Only the latest version on npm is supported.
 
 ## Reporting a vulnerability
 

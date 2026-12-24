@@ -21,7 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # sanad is not on npm yet, so it is built from the source of this action. Node.js 20 or later
+    # Builds the ref that the workflow names in "uses:", so nothing else decides which code runs. Node.js 20 or later
     # has to be on the runner; GitHub-hosted runners have it.
     - name: Build sanad
       shell: bash

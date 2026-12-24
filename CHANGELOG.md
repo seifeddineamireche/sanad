@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-24)
 
-First release.
+First release, on npm as `@seifeddineamireche/sanad`.
 
 - `verifyOutput`: checks each claim's quote against the page it cites and returns a verdict per claim, a decision (PASS, WARN or BLOCK) and a score.
 - `sanad` command line tool: `sanad check [files...]`, with `--format`, `--fail-on`, `--policy`, `--allow-domain`, `--block-domain`, `--lenient`, `--timeout`, `--allow-private-hosts` and `--quiet`. Exit codes 0, 1 and 2.

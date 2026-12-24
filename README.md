@@ -18,18 +18,14 @@ It is meant for text written by an LLM or by a person, where every quote should 
 
 ## Install
 
-sanad is not on npm yet. Until the first release, build it from source (Node.js 20 or later):
+You need Node.js 20 or later. Install the command, or add the library to a project:
 
 ```sh
-git clone https://github.com/seifeddineamireche/sanad.git
-cd sanad
-npm ci
-npm run build
-npm link
-sanad --version
+npm install -g @seifeddineamireche/sanad
+npm install @seifeddineamireche/sanad
 ```
 
-After the first release it will be `npm install sanad`. ESM only.
+The command is `sanad`. The library is an ES module: use `import`.
 
 ## Command line
 
@@ -117,7 +113,7 @@ jobs:
 ## Library
 
 ```ts
-import { verifyOutput, formatReportMarkdown } from 'sanad';
+import { verifyOutput, formatReportMarkdown } from '@seifeddineamireche/sanad';
 
 const report = await verifyOutput({
   text: 'The company [1] "designed and built the tower from 1887 to 1889".\n\n[1]: https://en.wikipedia.org/wiki/Eiffel_Tower'
@@ -240,7 +236,7 @@ Known limit: the DNS check and the real connection resolve the name separately, 
 ## Extending
 
 ```ts
-import { defineSourceAdapter, definePolicyRule, fetchWithRetry, htmlToPlainText, verifyOutput } from 'sanad';
+import { defineSourceAdapter, definePolicyRule, fetchWithRetry, htmlToPlainText, verifyOutput } from '@seifeddineamireche/sanad';
 
 const arxiv = defineSourceAdapter({
   id: 'arxiv',
@@ -278,7 +274,6 @@ await verifyOutput({ text: '...' }, { adapters: [arxiv], rules: [noDraft] });
 - Pages behind a login or a paywall are not readable.
 - Matching folds Arabic letter variants, so it is not an exact byte comparison.
 - DNS rebinding is not fully prevented (see Security summary).
-- sanad is not on npm yet.
 
 ## License
 

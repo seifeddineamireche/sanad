@@ -1,12 +1,12 @@
 {
-  "name": "sanad",
+  "name": "@seifeddineamireche/sanad",
   "version": "0.1.0",
   "description": "Check that quotes in AI-written or human-written text really appear on the pages they cite. Deterministic, no LLM calls, zero runtime dependencies. Library and CLI.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "sanad": "./dist/bin.js"
+    "sanad": "dist/bin.js"
   },
   "exports": {
     ".": {
