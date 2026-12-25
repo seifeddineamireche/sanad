@@ -1,6 +1,6 @@
 {
   "name": "@seifeddineamireche/sanad",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Check that quotes in AI-written or human-written text really appear on the pages they cite. Deterministic, no LLM calls, zero runtime dependencies. Library and CLI.",
   "type": "module",
   "main": "./dist/index.js",

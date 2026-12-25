@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { TextDecoder, TextEncoder } from 'node:util';
 import type { HostLookup, SourceFetchContext } from './types.js';
 
-export const DEFAULT_USER_AGENT = 'sanad/0.1.0 (+https://github.com/seifeddineamireche/sanad)';
+export const DEFAULT_USER_AGENT = 'sanad/0.1.1 (+https://github.com/seifeddineamireche/sanad)';
 
 /** Default resolver for the private-address check: every A and AAAA record of the host. */
 export const defaultLookup: HostLookup = async (hostname) => {

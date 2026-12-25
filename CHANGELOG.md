@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-25)
 
 Wrong quotes that were verified:
 
@@ -25,6 +25,7 @@ True quotes that were rejected:
 
 Other changes:
 
+- `verifyOutput` throws a `TypeError` when it gets neither `text` nor `claims`, for example the text itself instead of `{ text }`. It answered PASS and checked nothing.
 - A page of 3 MB with many `<sup>` could keep the process busy for 39 seconds, and a repetitive quote on a repetitive page for longer. Both take less than a second.
 - Links to several sections of one page read it once.
 - The GitHub Action builds itself when the workflow sets `NODE_ENV=production`.
