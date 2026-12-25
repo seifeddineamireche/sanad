@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { DEFAULT_SOURCE_ADAPTERS } from '../src/adapters.js';
 import { formatReportMarkdown, verifyOutput } from '../src/engine.js';
 import { normalizeForMatch } from '../src/normalize.js';
-import type { ClaimInput, VerificationPolicy, VerifyOptions } from '../src/types.js';
+import type { ClaimInput, VerificationInput, VerificationPolicy, VerifyOptions } from '../src/types.js';
 import { fixture, html, mockFetch, privateLookup, testOptions, type MockRoutes } from './helpers.js';
 
 const PAGE = 'https://news.example.org/bridge';
@@ -498,6 +498,13 @@ describe('decision and score', () => {
     assert.equal(report.decision, 'PASS');
     assert.equal(report.score, 100);
     assert.equal(report.totalClaims, 0);
+  });
+
+  it('refuses input without text or claims, for which nothing could be checked', async () => {
+    const wrong: unknown[] = ['"A quote" (https://example.com)', undefined, null, {}, { txt: 'x' }, { text: null }, { text: 5 }, { claims: 'x' }];
+    for (const input of wrong) {
+      await assert.rejects(verifyOutput(input as VerificationInput, testOptions(mockFetch({}).fetchImpl)), TypeError);
+    }
   });
 
   it('WARN when text was given but no claims were found', async () => {

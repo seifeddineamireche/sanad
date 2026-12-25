@@ -101,10 +101,21 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Without this, a caller in JavaScript who passes the text itself gets PASS and nothing is checked. */
+function assertInput(input: unknown): void {
+  const { text, claims } = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+  if ((text ?? undefined) === undefined && (claims ?? undefined) === undefined) {
+    throw new TypeError('verifyOutput needs an object with "text" or "claims"');
+  }
+  if ((text ?? undefined) !== undefined && typeof text !== 'string') throw new TypeError('"text" must be a string');
+  if ((claims ?? undefined) !== undefined && !Array.isArray(claims)) throw new TypeError('"claims" must be an array');
+}
+
 export async function verifyOutput(
   input: VerificationInput,
   options: VerifyOptions = {}
 ): Promise<VerificationReport> {
+  assertInput(input);
   const startedAt = Date.now();
   const policy = resolvePolicy(input.policy);
   const matchOptions: MatchOptions = { exactArabic: policy.exactArabic };

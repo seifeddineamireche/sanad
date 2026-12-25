@@ -123,7 +123,7 @@ console.log(report.decision, report.score); // PASS 100
 console.log(formatReportMarkdown(report));
 ```
 
-Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ claim, sourceUrl?, quote?, id? }`. A `policy` is optional.
+Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ claim, sourceUrl?, quote?, id? }`. With neither, `verifyOutput` throws a `TypeError`. A `policy` is optional.
 
 ### Parsing Markdown
 
