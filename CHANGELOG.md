@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A single line with thousands of quotes and links is read in a time that grows with its length. 100,000 characters could take 6 seconds on Node.js 20.
+
 ## 0.1.1 (2026-12-25)
 
 Wrong quotes that were verified:

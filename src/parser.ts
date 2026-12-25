@@ -387,27 +387,34 @@ function opensNextClause(
   );
 }
 
+/** The index of the first mark that starts at `position` or behind it. The marks are in text order. */
+function markIndexFrom(marks: SourceMark[], position: number): number {
+  let low = 0;
+  let high = marks.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((marks[middle]?.start ?? Infinity) < position) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** The source of one quote in a text that cites several. */
 function quoteSourceUrl(marked: string, quote: QuoteSpan, quotes: QuoteSpan[], marks: SourceMark[]): string {
-  const around = marks.find((m) => m.start < quote.start && m.end >= quote.end);
-  if (around) return around.url;
-  const inside = marks.find((m) => m.start > quote.start && m.end < quote.end);
-  if (inside) return inside.url;
+  // Marks do not overlap, so only the ones next to the quotation marks need a look.
+  const k = markIndexFrom(marks, quote.start);
+  const before = marks[k - 1];
+  if (before && before.end >= quote.end) return before.url;
+  const inside = marks[k];
+  if (inside && inside.end < quote.end) return inside.url;
+  const after = marks[markIndexFrom(marks, quote.end)];
 
   CITED_NEXT_RX.lastIndex = quote.end;
-  if (CITED_NEXT_RX.test(marked)) {
-    const next = marks.find((m) => m.start >= quote.end);
-    if (next && !opensNextClause(marked, quote, next, quotes, marks)) return next.url;
-  }
+  if (CITED_NEXT_RX.test(marked) && after && !opensNextClause(marked, quote, after, quotes, marks)) return after.url;
   FOUND_AT_RX.lastIndex = quote.end;
-  if (FOUND_AT_RX.test(marked)) {
-    const named = marks.find((m) => m.start >= quote.end);
-    if (named) return named.url;
-  }
+  if (FOUND_AT_RX.test(marked) && after) return after.url;
   if (quotes.length === 1) return mainSourceUrl(marks);
 
-  const before = marks.filter((m) => m.start < quote.start).at(-1);
-  const after = marks.find((m) => m.start >= quote.end);
   const sourcesComeFirst = (marks[0]?.start ?? 0) < (quotes[0]?.start ?? 0);
   return (sourcesComeFirst ? (before ?? after) : (after ?? before))?.url ?? '';
 }
@@ -505,10 +512,10 @@ function claimsOfPart(part: string, sources: Source[], riskyWords: string[]): Cl
   const marks = citingMarks(part, sources);
   const quotes = longQuotes(part);
   if (quotes.length > 0) {
-    const severalSources = countUrls(marks) > 1;
+    const onlySource = countUrls(marks) > 1 ? undefined : mainSourceUrl(marks);
     const claims = new Map<string, ClaimInput>();
     for (const quote of quotes) {
-      const url = severalSources ? quoteSourceUrl(part, quote, quotes, marks) : mainSourceUrl(marks);
+      const url = onlySource ?? quoteSourceUrl(part, quote, quotes, marks);
       const key = `${url}\n${quote.text}`;
       if (!claims.has(key)) claims.set(key, buildClaim(claimText, url, quote.text));
     }
