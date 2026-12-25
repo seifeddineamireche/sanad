@@ -217,6 +217,84 @@ describe('figures that must not change', () => {
   }
 });
 
+describe('signs, fractions and letters', () => {
+  const on = (page: string, quote: string) => containsQuote(normalizeForMatch(page), normalizeForMatch(quote));
+  const same: Array<[string, string]> = [
+    // comparison signs
+    ['aged \u2265 65 years', 'aged >= 65 years'],
+    ['Python <=3.8 only', 'Python \u2264 3.8 only'],
+    ['patients\n> 65 years of age', '> 65 years of age'],
+    ['> The bridge was built\n> 1932 people came', 'The bridge was built 1932 people came'],
+    // plus signs
+    ['CD4 + T cells', 'CD4+ T cells'],
+    ['CD4(+) T cells', 'CD4+ T cells'],
+    ['written in C++ 11 today', 'written in C++11 today'],
+    ['press Ctrl + C now', 'press Ctrl+C now'],
+    ['where n + 1 is', 'where n+1 is'],
+    // fractions
+    ['took 2\u00BD hours', 'took 2 1/2 hours'],
+    ['took 2 \u00BD hours', 'took 2-1/2 hours'],
+    ['took 1\n/ 3 of it', 'took \u2153 of it'],
+    ['\u5168\u56FD\u7EA61/3\u7684\u4EBA\u53E3', '1/3 \u7684\u4EBA\u53E3'],
+    ['walked 10 000 steps (10000 steps) a day', 'walked 10 000 steps (10000 steps) a day'],
+    ['\u00BE of the group', '3/4 of the group'],
+    ['open 24/7 all year', 'open 24-7 all year'],
+    ['on 3/5/2019 at noon', 'on 3-5-2019 at noon'],
+    // decimals, groups and digits of other scripts
+    ['ratio 1\u00B75 (95% CI)', 'ratio 1.5 (95% CI)'],
+    ['\u0646\u062D\u0648 1\u060C200 \u0634\u062E\u0635', '\u0646\u062D\u0648 1,200 \u0634\u062E\u0635'],
+    ['\u0938\u0928 \u0967\u096F\u0969\u0968 \u092E\u0947\u0902', '\u0938\u0928 1932 \u092E\u0947\u0902'],
+    ['\u09E7\u09E8.\u09EB \u09B2\u0995\u09CD\u09B7', '12.5 \u09B2\u0995\u09CD\u09B7'],
+    // percent
+    ['fiyatlar %50 artt\u0131', 'fiyatlar 50% artt\u0131'],
+    ['fiyatlar % 12,5 artt\u0131', 'fiyatlar %12,5 artt\u0131'],
+    ['Moisture % 12.5% max', '12.5% max'],
+    ['Humidity % 45-50% in May', '45-50% in May'],
+    ['hepsi %40 %50 indirim', 'hepsi %40'],
+    ['treated with BOTOX\u2122 twice', 'treated with BOTOXTM twice'],
+    ['PreferredSM card', 'Preferred\u2120 card'],
+    ['an LSTM network', 'an LSTM network'],
+    ['an increase of 5\\% in May', 'an increase of 5% in May'],
+    // marks and letters that are typed in several ways
+    ['the Lego\u2122 set', 'the Lego set'],
+    ['the LegoTM set', 'the Lego\u2122 set'],
+    ['\u043E\u0431\u02BC\u0454\u043A\u0442', "\u043E\u0431'\u0454\u043A\u0442"],
+    ['\u0130stanbul city', 'istanbul city'],
+    ['\u041C\u043E\u0441\u043A\u0432\u0430\u0301 \u0433\u043E\u0440\u043E\u0434', '\u041C\u043E\u0441\u043A\u0432\u0430 \u0433\u043E\u0440\u043E\u0434']
+  ];
+  const different: Array<[string, string]> = [
+    ['Python <= 3.8 only', 'Python >= 3.8 only'],
+    ['Node.js >= 20 is needed', 'Node.js 20 is needed'],
+    ['patients < 65 years of age', '> 65 years of age'],
+    ['cut the rating to BB- on Friday', 'cut the rating to BB+ on Friday'],
+    ['with HER2- tumours', 'with HER2+ tumours'],
+    ['the language C++ was', 'the language C# was'],
+    ['more than 100+ people', 'more than 100 people'],
+    ['about \u00BD million people', '2 million people'],
+    ['about 1/2 million people', '2 million people'],
+    ['took 2\u00BD hours', 'took 21/2 hours'],
+    ['took 21/2 hours', 'took 2\u00BD hours'],
+    ['took 2\u00BD million people', '\u00BD million people'],
+    ['took 2\u00BD million people', '1/2 million people'],
+    ['rose to 2\u00BD per cent', 'rose to 2'],
+    ['Moisture % 12.5% max', '5% max'],
+    ['an LSTM network', 'an LS network'],
+    ['\u0932\u0917\u092D\u0917 \u0967\u0966\u2076 \u0915\u094B\u0936', '\u0932\u0917\u092D\u0917 \u0967\u0966\u096C \u0915\u094B\u0936'],
+    ['ratio 1\u00B75 in men', '5 in men'],
+    ['\u0646\u062D\u0648 1\u060C200 \u0634\u062E\u0635', '200 \u0634\u062E\u0635'],
+    ['\u0967\u0968.\u096B \u0932\u093E\u0916', '\u096B \u0932\u093E\u0916'],
+    ['fiyatlar %50 artt\u0131', 'fiyatlar 50 artt\u0131'],
+    ['\u043C\u043E\u0439 \u0434\u043E\u043C', '\u043C\u043E\u0438 \u0434\u043E\u043C']
+  ];
+  for (const [page, quote] of same) it(`finds ${JSON.stringify(quote)} on ${JSON.stringify(page)}`, () => assert.equal(on(page, quote), true));
+  for (const [page, quote] of different) it(`does not find ${JSON.stringify(quote)} on ${JSON.stringify(page)}`, () => assert.equal(on(page, quote), false));
+
+  it('reads a raised TM as the trademark sign', () => {
+    assert.equal(on(htmlToPlainText('<p>the Lego<sup>TM</sup> set</p>'), 'the Lego\u2122 set'), true);
+    assert.equal(on(htmlToPlainText('<p>the Lego<sup>TM</sup> set</p>'), 'the Lego set'), true);
+  });
+});
+
 describe('containsQuote', () => {
   const page = normalizeForMatch('The category list includes a cat, a concat helper and 1932.');
 
@@ -408,6 +486,89 @@ describe('htmlToPlainText: markup that can mislead', () => {
     assert.equal(htmlToPlainText('in 1932.<sup>5</sup> Then'), 'in 1932. 5 Then');
     assert.equal(htmlToPlainText('5 m<sup>2</sup>, the 1<sup>st</sup>, CO<sub>2</sub>'), '5 m2, the 1st, CO2');
   });
+
+  it('marks an exponent inside other tags and in MathML', () => {
+    for (const power of [
+      '10<sup><span>6</span></sup>',
+      '<b>10</b><sup>6</sup>',
+      '<i>10</i><sup><b> 6 </b></sup>',
+      '<math><msup><mn>10</mn><mn>6</mn></msup></math>',
+      '<math><msup> <mn>10</mn> <mrow><mn>6</mn></mrow> </msup></math>',
+      '<math><semantics><msup><mn>10</mn><mn>6</mn></msup><annotation encoding="application/x-tex">10^{6}</annotation></semantics></math>'
+    ]) {
+      assert.equal(htmlToPlainText(`<p>held ${power} cells</p>`).replace(/\s+/g, ' '), 'held 10^6 cells', power);
+    }
+    assert.equal(htmlToPlainText('<p>the 21<sup><i>st</i></sup> and <b>$3.</b><sup><span>99</span></sup></p>'), 'the 21st and $3.99');
+    assert.equal(htmlToPlainText('<p>\u0967\u0966<sup>\u096C</sup> and \u0661\u0660<sup>6</sup></p>'), '\u0967\u0966^\u096C and \u0661\u0660^6');
+  });
+
+  it('does not take a number after an index for its exponent', () => {
+    for (const x of [
+      'x<sub>1</sub><sup>2</sup>',
+      '<i>x</i><sub><b>1</b></sub><sup><b>2</b></sup>',
+      '<math><msubsup><mi>x</mi><mn>1</mn><mn>2</mn></msubsup></math>',
+      '<math><msup><msub><mi>x</mi><mn>1</mn></msub><mn>2</mn></msup></math>'
+    ]) {
+      assert.equal(htmlToPlainText(`<p>the ${x} test</p>`), 'the x12 test', x);
+    }
+  });
+
+  it('reads 5<sup>1</sup>/<sub>2</sub> as five and a half', () => {
+    for (const x of ['5<sup>1</sup>/<sub>2</sub>', '5<span class="frac"><sup>1</sup>&frasl;<sub>2</sub></span>']) {
+      const page = normalizeForMatch(htmlToPlainText(`<p>about ${x} hours</p>`));
+      for (const quote of ['about 5\u00BD hours', 'about 5 1/2 hours']) assert.equal(containsQuote(page, normalizeForMatch(quote)), true, x);
+    }
+  });
+
+  it('reads a formula as it is shown', () => {
+    const fraction = '<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>';
+    assert.equal(htmlToPlainText(`<p>odds of ${fraction} each</p>`), 'odds of 1/2 each');
+    assert.equal(htmlToPlainText('<p>2<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math> hours</p>'), '2 1/2 hours');
+    assert.equal(htmlToPlainText('<p>a <math><msqrt><mn>2</mn></msqrt></math> b</p>'), 'a \u221A2 b');
+    assert.equal(htmlToPlainText('<p>a <math><mover><mi>p</mi><mo>&#x302;</mo></mover></math> b</p>'), 'a p\u0302 b');
+    assert.equal(
+      htmlToPlainText('<p>rate of <math><semantics><mn>0.1</mn><annotation encoding="application/x-tex">0.1</annotation></semantics></math>.</p>'),
+      'rate of 0.1.'
+    );
+  });
+
+  it('leaves nothing behind for a comment inside a word or a number, as React writes them', () => {
+    assert.equal(htmlToPlainText('<p>moved <!-- -->-<!-- -->5<!-- -->% on Monday</p>'), 'moved -5% on Monday');
+    assert.equal(htmlToPlainText('<p>1<!-- -->,<!-- -->200 error<!-- --><!-- -->s</p>'), '1,200 errors');
+  });
+
+  it('keeps a space for a comment beside a tag and puts no tag or entity together', () => {
+    assert.equal(htmlToPlainText('<span>Floor 3</span><!----><span>200 people</span>'), 'Floor 3 200 people');
+    assert.equal(htmlToPlainText('<span>News</span><a href="/x"><!--[-->The dam<!--]--></a>'), 'News The dam');
+    assert.equal(htmlToPlainText('<p>a <<!-- -->b and c</p>'), 'a < b and c');
+    assert.equal(htmlToPlainText('<p>&<!-- -->lt;</p>'), '& lt;');
+  });
+
+  it('drops a range of footnote links and keeps other superscripts', () => {
+    for (const dash of ['\u2013', '-', '&#8211;', '&ndash;', '&nbsp;']) {
+      assert.equal(htmlToPlainText(`<p>disease<sup><a href="#B1">1</a>${dash}<a href="#B3">3</a></sup> in this</p>`), 'disease in this', dash);
+    }
+    assert.equal(htmlToPlainText('<p>10<sup>\u2212<a href="#x">6</a></sup> grams</p>'), '10^\u22126 grams');
+    assert.equal(htmlToPlainText('<p>see<sup>1\u20133</sup> here</p>'), 'see1\u20133 here');
+  });
+
+  it('leaves out the readings above words, unless they are asked for', () => {
+    const page = '<p><ruby>\u4ECA\u65E5<rp>(</rp><rt>\u304D\u3087\u3046</rt><rp>)</rp></ruby>\u306F<ruby>\u5929<rt>\u3066\u3093<rb>\u6C17<rt>\u304D</ruby>\u304C</p>';
+    assert.equal(htmlToPlainText(page), '\u4ECA\u65E5\u306F\u5929\u6C17\u304C');
+    assert.equal(htmlToPlainText(page, { rubyReadings: true }), '\u4ECA\u65E5(\u304D\u3087\u3046)\u306F\u5929\u3066\u3093\u6C17\u304D\u304C');
+  });
+
+  it('decodes entities without a semicolon like a browser', () => {
+    assert.equal(htmlToPlainText('<p>was&nbspfounded, didn&#39t, caf&eacute a, AT&ampT, &copy 2020</p>'), "was founded, didn't, caf\u00E9 a, AT&T, \u00A9 2020");
+    assert.equal(htmlToPlainText('<p>R&D, Q&A, Black&White, a &alpha b, &parallel;</p>'), 'R&D, Q&A, Black&White, a &alpha b, &parallel;');
+    assert.equal(htmlToPlainText('<p>Settings &rightarrow; Privacy &check; &leq; 5</p>'), 'Settings \u2192 Privacy \u2713 \u2264 5');
+  });
+
+  it('puts the text of old and rare block elements on a line of its own', () => {
+    for (const name of ['legend', 'center', 'option', 'menu', 'dir', 'hgroup', 'search']) {
+      assert.equal(htmlToPlainText(`<${name}>Delivery</${name}>Orders placed`).trim().replace(/\n+/g, '\n'), 'Delivery\nOrders placed', name);
+    }
+  });
 });
 
 describe('hostile pages', () => {
@@ -415,10 +576,11 @@ describe('hostile pages', () => {
   const SIZE = 200_000;
   const units = [
     '<!--', '<a', '<a ', '<p ', '<a href="', '<a x=">" ', "<a x='", '<a x="', '<head ', '<script ', '<script>', '<style>', '<svg', '<svg>', '<template>', '<title>', '<textarea>a', '<script><!--<script>', '<!-->', '</script ', '<a title="<!--">',
-    '<iframe>', '<noscript>', '<sup ', '<sup>', '<sup>1', '<sup class=a ', '<sup class= ', '<sup><a href="#', '<a href="#">', '<', '</', '&', '&#', ' ', '= "', '\n '
+    '<iframe>', '<noscript>', '<sup ', '<sup>', '<sup>1', '<sup class=a ', '<sup class= ', '<sup><a href="#', '<a href="#">',
+    `${'<sup>'.repeat(60)}<a href=${'#'.repeat(680)}</sup>`, `${'<sup>'.repeat(60)}<a${' href=#'.repeat(95)}</sup>`, `<rt>${'<sup>'.repeat(190)}</sup>`, '<ruby><rt>', '<rt>a<b>', '<math><msup><mn>1', '<msup>1<mn>', 'a<!-- -->', '<annotation>', '<', '</', '&', '&#', ' ', '= "', '\n '
   ];
   for (const unit of units) {
-    it(`reads ${SIZE} characters of ${JSON.stringify(unit)} quickly`, () => {
+    it(`reads ${SIZE} characters of ${JSON.stringify(unit.slice(0, 40))} quickly`, () => {
       const page = unit.repeat(SIZE / unit.length);
       const started = performance.now();
       htmlToPlainText(page);
@@ -429,11 +591,29 @@ describe('hostile pages', () => {
 
   it('normalizes long repetitions and runs of combining marks quickly', () => {
     for (const unit of ['1 ', '1,', '123 ', '123,', '-', '- 1', '> ', '1 %', '$', '\u4E00', '1.', '1^', '[a]',
-      '\u0301\u0316', '\u064E\u0651\u064B', '\uFF9E\u0301']) {
-      const text = `a${unit.repeat(SIZE / unit.length)}`;
+      '\u0301\u0316', '\u064E\u0651\u064B', '\uFF9E\u0301', '_', ' ', '[1]', '1/', '1 / 2 ', '%', '% 1', '+', '\u00BD']) {
+      for (const start of ['a', 'a +', 'a + ', '% 1', '1/']) {
+        const text = `${start}${unit.repeat(SIZE / unit.length)}`;
+        const started = performance.now();
+        normalizeForMatch(text);
+        normalizeSpaces(text);
+        assert.ok(performance.now() - started < 3000, JSON.stringify([start, unit]));
+      }
+    }
+  });
+});
+
+describe('hostile quotes', () => {
+  it('finds a quote quickly when the page and the quote repeat themselves', () => {
+    const page = 'a '.repeat(500_000).trim();
+    const cases: Array<[string, string, boolean]> = [
+      [page, 'a '.repeat(50_000).trim(), true],
+      [page, `${'a '.repeat(50_000)}b`, false],
+      [`${page} 3200`, `${'a '.repeat(20_000)}3_200`, true]
+    ];
+    for (const [text, quote, expected] of cases) {
       const started = performance.now();
-      normalizeForMatch(text);
-      normalizeSpaces(text);
+      assert.equal(containsQuote(text, quote), expected);
       assert.ok(performance.now() - started < 3000);
     }
   });

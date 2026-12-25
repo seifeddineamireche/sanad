@@ -4,7 +4,8 @@ import type { ClaimInput } from './types.js';
 const MIN_SEGMENT_LENGTH = 12;
 const MIN_QUOTE_LENGTH = 10;
 
-const FENCE_RX = /^\s*(`{3,}|~{3,})/;
+// A fence can stand on the line of a list marker: "1. ```bash".
+const FENCE_RX = /^\s*((?:(?:[-*+•]|\d+[.)])\s+)*)(`{3,}|~{3,})/;
 const HEADING_RX = /^\s*#{1,6}(?:\s|$)/;
 const BLOCKQUOTE_RX = /^\s*(?:>\s?)+/;
 const LIST_MARKER_RX = /^\s*(?:[-*+•]|\d+[.)])\s+/;
@@ -12,6 +13,9 @@ const LIST_MARKER_RX = /^\s*(?:[-*+•]|\d+[.)])\s+/;
 const DEFINITION_RX = /^\s*(?:(?:[-*+•]|\d+[.)])\s+)?\[(\^?[^\]]+)\]:(.*)$/;
 // "[1] https://..." with no colon, as many generated source lists write it.
 const LOOSE_DEFINITION_RX = /^\s*(?:(?:[-*+•]|\d+[.)])\s+)?\[(\^?\d+)\]\s+(<?https?:\/\/.*)$/i;
+// What follows the URL of a definition when a quote from that page comes next: `https://... — "..."`.
+// A title is directly behind the URL, or its words start with capitals.
+const QUOTE_IN_DEFINITION_RX = /^>?[.,;]?\s*(?:[—–:|-]|\(|\p{L})/u;
 const URL_RX = /https?:\/\/[^\s<>"`{}|\\^[\]“”‘’«»]+/i;
 const URL_RX_G = new RegExp(URL_RX.source, 'gi');
 const INLINE_LINK_URL_RX =
@@ -24,6 +28,13 @@ const REF_LINK_RX = /\[([^\][]+)\]\[([^\][]+)\]/g;
 const REF_CALL_RX = /\[(\^?[^\][]+)\](?![([:])/g;
 // The label of a numbered link: 1, [1] or \[1\].
 const BRACKETED_LABEL_RX = /^\s*\\?\[([^\][\\]*)\\?\]\s*$/;
+// An HTML tag with attributes. Not <Quote text="..."> or <my-quote text="...">, which can show their attributes.
+const TAG = '(?:\\s+[\\w:@.-]+(?:\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s"\'=<>`]+))?)+\\s*/?>';
+const TAG_RX = new RegExp(`<([a-z][a-z0-9]*)${TAG}`, 'g');
+const TAG_LINK_RX = new RegExp(`(<a${TAG})([^<>[\\]]*)</a>`, 'g');
+const TAG_URL_RX = /\s(href|cite)\s*=\s*(?:"\s*(https?:\/\/[^\s"<>]+)|'?\s*(https?:\/\/[^\s"'<>]+))/i;
+// Attributes that HTML does not have: <citation url="..." quote="...">, <source url="...">. They are read like text.
+const CITATION_ATTRIBUTE_RX = /\s(?:url|source|quote|text|excerpt|snippet)\s*=/i;
 const CITATION_LABEL_RX = /^\^?\d+$/;
 const HAS_WORD_RX = /[\p{L}\p{N}]/u;
 const TRAILING_URL_PUNCTUATION = '.,;:!?\'،؛؟…。、';
@@ -45,14 +56,31 @@ const MARK_START_RX = /\uE000\d+\uE001/g;
 const CITED_NEXT_RX = /["“”»’'\s.,;:!?،؛؟)*_—–-]*(?:\(\s*)?\uE000\d+\uE001/y;
 // The end of a sentence, together with the closing quotes and the citations that follow the full
 // stop: `text." [1] Next`, `text." — **[1]** Next`. Link text right after the full stop counts as a
-// citation only when no word follows it, because "[The page](url) says" starts the next sentence.
+// citation only when no word and no quote of its own follows it, because "[The page](url) says" and
+// `[The page](url): "..."` start the next sentence.
 // The next sentence does not start with a lowercase letter.
 const SENTENCE_END_RX =
-  /(?<![.!?؟。…])[.!?؟。…]+["“”»’')\]*_]*(?:(?:[\s—–-][\s*_—–-]*)?(?:\uE000\d+\uE001\uE002|\([^()\uE000]*(?:\uE000\d+\uE001[^()\uE000-\uE002]*\uE002[^()\uE000]*)+\)|\uE000\d+\uE001[^\uE000-\uE002]+\uE002(?=[.,;:)*_]*(?:$|\s+[^\p{L}\s])))[.,;:*_]*)*\s+(?=[^\p{Ll}\s])/gu;
-// An initial or a title whose full stop does not end the sentence: "J. Smith", "Dr. Smith", "د. أحمد".
-const ABBREVIATION_RX = /(?:^|[^\p{L}\p{N}])(?:\p{L}|Mr|Mrs|Ms|Dr|Prof|St|vs|al)$/u;
+  /(?<![.!?؟。…])[.!?؟。…]+["“”»’')\]*_]*(?:(?:[\s—–-][\s*_—–-]*)?(?:\uE000\d+\uE001\uE002|\([^()\uE000]*(?:\uE000\d+\uE001[^()\uE000-\uE002]*\uE002[^()\uE000]*)+\)|\uE000\d+\uE001[^\uE000-\uE002]+\uE002(?![*_]*(?:\s*\([^()\uE000]*\))?\s*:[*_]*\s*["“«„])(?=[.,;:)*_]*(?:$|\s+[^\p{L}\s])))[.,;:*_]*)*\s+(?=[^\p{Ll}\s])/gu;
+// Between a sentence and the named link that is its citation: `text. [Guide](url) Next`, `text." — **[Guide](url)** Next`.
+const BEFORE_CITATION_RX = /^[\s*_—–-]{0,8}$/;
+const SENTENCE_THEN_CITATION_RX = /[.!?؟。…]["“”»’')\]*_]*[\s*_—–-]{1,8}$/;
+const AFTER_CITATION_RX = /[)*_]*\s+(?=[^\p{Ll}\s])/uy;
+// A full stop that does not end the sentence. It stands behind an initial or a title ("J. Smith",
+// "Sen. Warren", "Sr. López", "د. أحمد"), between a month or a word such as "No" and its number ("Jan. 5"),
+// or behind a German ordinal ("3. Mai"). The full stop and the spaces after it are written as "\n" here.
+const ABBREVIATION_RX = new RegExp(
+  '(?:^|[^\\p{L}\\p{N}])(?:' +
+    '(?:\\p{L}|Mr|Mrs|Ms|Mme|Mlle|Dr|Prof|St|Mt|vs|al|Sra?|Srta|Sen|Rep|Gov|Gen|Sgt|Lt|Capt|Col|Rev|Hon)\\n' +
+    '|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|Nos?|Nr|Art|Abs|Vol|Fig|[Pp]p|approx|ca)\\n\\d' +
+    '|\\d{1,2}\\n(?:Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|Jahrhundert|Jh)(?!\\p{L}{3}))',
+  'u'
+);
+const ABBREVIATION_LENGTH = 7;
+const AFTER_ABBREVIATION_LENGTH = 15;
 // A line that ends a sentence, or ends with "[1]", a bare URL or "([source](url))".
 const LINE_IS_COMPLETE_RX = /(?:[.!?؟。…:]["“”»’')\]*_]*|\uE001\uE002[)\].,;*_]*|\uE002\)[.,;*_]*)$/;
+// A line that introduces what follows: "According to [the guide](url):".
+const INTRODUCES_RX = /[:：][*_]*$/;
 // What is left of a line that only names the source, once the source itself is taken out.
 const SOURCE_LABEL_RX = /^[^\p{L}\p{N}]*(?:(?:sources?|via|المصدر|مصدر)[^\p{L}\p{N}]*)?$/iu;
 
@@ -77,6 +105,20 @@ const REPORTS_RX =
   /^(?:(?:has|had|have|also|first|then|later|a|hat)\s+){0,2}(?:on|in|at|from|by|via|page|p|said|says|say|told|tells|report(?:s|ed)?|wrote|writes?|written|not(?:es|ed)|quot(?:es|ed)|publish(?:es|ed)|announced|stat(?:es|ed)|claim(?:s|ed)|add(?:s|ed)|explain(?:s|ed)|confirm(?:s|ed)|reveal(?:s|ed)|dit|écrit|rapporte|rapporté|affirme|affirmé|publié|schreibt|schrieb|berichtet|berichtete|meldet|meldete|dice|dijo|informa|informó|publicó|escribió|قال|قالت|ذكر|ذكرت|كتب|كتبت|نقل|نقلت|أفاد|أفادت|أعلن|أعلنت|نشر|نشرت|أورد|أوردت|أكد|أكدت|في|يوم)(?![\p{L}\p{N}])/iu;
 // A line that ends with a quote, so that nothing is left open for the next line.
 const ENDS_WITH_QUOTE_RX = /["“”»][)\]*_]*$/;
+// "The bridge is", "It has": the start of a sentence, also when the line before has no full stop.
+const NEW_SENTENCE_RX = /^[*_]*(?:The|An?|This|These|Those|Its?|He|She|They|We|There)\s+\p{Ll}/u;
+// The start of a line that names a person or a work: "Winston Churchill, speech to the ...". Not "In 1887, ...".
+const NAME_FIRST_RX = /^[*_]*[^\p{N}.,،;:!?؟"“”«»„\uE000]{2,80}[,،]\s/u;
+// The title of a work after it: `Jane Doe, "Economy set to grow", Reuters, 2020`.
+const NAME_AND_TITLE_RX = /^[*_]*[^\p{N}.,،;:!?؟"“”«»„\uE000]{2,80}[,،]\s+(?:"[^"\uE000]+"|[“„«][^"“”«»„\uE000]+["“”»])[,،]?\s+[\p{Lu}\p{N}]/u;
+// The full stop of a sentence, at the end of the line or before its citation: "text [1].", "text. ([link](url))".
+const FULL_STOP_RX = /[.!?؟。…]["“”»’')\]*_\s(—–-]*(?:\uE000|$)/u;
+// A line about the quote before it: "— Churchill, 1940 ([source](url))", "(Smith 2019, [link](url))",
+// "Source: Annual report 2020, https://...", "[The Herald](url), 2020".
+const ATTRIBUTION_RX =
+  /^[*_]*(?:[^\p{L}\p{N}\s*_"“«„\uE000]|(?:sources?|via|المصدر|مصدر)(?![\p{L}\p{N}])|\uE000\d+\uE001[^\uE000-\uE002]*\uE002[*_]*,)/iu;
+// A word that a name with a date does not have: "The bridge is 900 metres long" and not "John Smith, 4 June 1940".
+const SENTENCE_WORD_RX = /(?<![\p{L}\p{M}\p{N}'’])(?!(?:from|with|page|pages)(?!\p{L}))[\p{Ll}\p{Lo}]\p{L}{3,}/u;
 
 interface Fence {
   char: string;
@@ -115,6 +157,56 @@ function resolveRef(refs: Map<string, string>, rawLabel: string): string | undef
 function isClosingFence(line: string, fence: Fence): boolean {
   const t = line.trim();
   return t.length >= fence.length && t === fence.char.repeat(t.length);
+}
+
+/** The code fence that a line opens. `column` is where it starts when it stands behind a list marker. */
+function openingFence(line: string): (Fence & { column: number }) | null {
+  const open = FENCE_RX.exec(line);
+  if (!open) return null;
+  const marker = open[2] ?? '';
+  const info = line.slice(open[0].length);
+  if (marker.startsWith('`') && info.includes('`')) return null;
+  return { char: marker.charAt(0), length: marker.length, column: open[1] ? open[0].length - marker.length : 0 };
+}
+
+/**
+ * True when a fence behind a list marker is closed. Without a closing fence the block ends with its
+ * list item, and must not hide the text after it. The item is over when another fence opens, or when
+ * a line after an empty line is no longer indented like the code.
+ */
+function isClosedInItem(lines: string[], from: number, fence: Fence, column: number): boolean {
+  let codeIsIndented: boolean | undefined;
+  let afterEmptyLine = false;
+  for (let i = from; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (isClosingFence(line, fence)) return true;
+    const next = openingFence(line);
+    if (next && next.char === fence.char && next.length >= fence.length) return false;
+    if (line.trim()) {
+      const isIndented = line.replace(/\t/g, '    ').search(/\S/) >= column;
+      codeIsIndented ??= isIndented;
+      if (codeIsIndented && afterEmptyLine && !isIndented) return false;
+    }
+    afterEmptyLine = !line.trim();
+  }
+  return false;
+}
+
+/**
+ * The text without the attributes of HTML tags, because `alt="..."` and `rel="noopener noreferrer"`
+ * are not quotes. A link becomes a Markdown link. The URL of any other `href` or `cite` is kept.
+ */
+function withoutAttributes(text: string): string {
+  // A tag does not go on after an empty line, and one without quotation marks does no harm.
+  const isTag = (tag: string) => tag.includes('"') && !CITATION_ATTRIBUTE_RX.test(tag) && !/\n\s*\n/.test(tag);
+  const urlOf = (tag: string) => TAG_URL_RX.exec(tag)?.slice(2).find(Boolean);
+  return text
+    .replace(TAG_RX, (tag) => (isTag(tag) && !urlOf(tag) ? '' : tag))
+    .replace(TAG_LINK_RX, (link: string, tag: string, label: string) => {
+      const url = urlOf(tag);
+      return url && !/[()]/.test(url) && isTag(link) ? `[${label.replace(/\s+/g, ' ')}](${url})` : link;
+    })
+    .replace(TAG_RX, (tag: string, name: string) => (isTag(tag) ? `<${name} ${TAG_URL_RX.exec(tag)?.[1] ?? 'href'}=${urlOf(tag) ?? ''}>` : tag));
 }
 
 /** Link text as part of the sentence: nothing for a citation number. */
@@ -323,6 +415,15 @@ function quoteSourceUrl(marked: string, quote: QuoteSpan, quotes: QuoteSpan[], m
 function splitSentences(marked: string): string[] {
   const quotes = findQuoteSpans(marked);
   const marks = [...marked.matchAll(MARK_RX)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  // Text that ends with a sentence and a named link has its links behind the sentences:
+  // "One. [Guide](a) Two. [City](b)". Elsewhere a link after a full stop starts the next sentence.
+  const last = marks.at(-1);
+  const linksFollow =
+    last !== undefined &&
+    /^[.,;:)*_\s]*$/.test(marked.slice(last.end)) &&
+    SENTENCE_THEN_CITATION_RX.test(marked.slice(Math.max(0, last.start - 20), last.start));
+  // The first of them has a quote before it, if there are quotes. In `Intro. [Guide](a) says "..."` it has not.
+  let isBehind = longQuotes(marked).length === 0;
   const sentences: string[] = [];
   let from = 0;
   let q = 0;
@@ -331,9 +432,17 @@ function splitSentences(marked: string): string[] {
     // Nor does a full stop inside link text, or after an abbreviation that no citation follows.
     while (k < marks.length && (marks[k]?.end ?? 0) <= m.index) k += 1;
     if ((marks[k]?.start ?? Infinity) < m.index) continue;
-    if (/^\.\s*$/.test(m[0]) && ABBREVIATION_RX.test(marked.slice(Math.max(from, m.index - 6), m.index))) continue;
-
-    const end = m.index + m[0].length;
+    let end = m.index + m[0].length;
+    const around = () =>
+      `${marked.slice(Math.max(from, m.index - ABBREVIATION_LENGTH), m.index)}\n${marked.slice(end, end + AFTER_ABBREVIATION_LENGTH)}`;
+    if (/^\.\s*$/.test(m[0]) && ABBREVIATION_RX.test(around())) continue;
+    const link = marks[k];
+    const hasSource = (marks[k - 1]?.start ?? -1) >= from;
+    if (linksFollow && link && link.start >= end && !hasSource && BEFORE_CITATION_RX.test(marked.slice(end, Math.min(link.start, end + 9)))) {
+      isBehind ||= longQuotes(marked.slice(from, end)).length > 0;
+      AFTER_CITATION_RX.lastIndex = link.end;
+      if (isBehind && AFTER_CITATION_RX.test(marked)) end = AFTER_CITATION_RX.lastIndex;
+    }
     // A full stop inside a quote ends a sentence of the quote, not of the text around it.
     while (q < quotes.length && (quotes[q]?.end ?? 0) <= m.index) q += 1;
     const quote = quotes[q];
@@ -374,6 +483,12 @@ function splitBySource(marked: string, sources: Source[]): string[] {
     else parts.push(pending);
   }
   return parts;
+}
+
+/** True when a definition goes on with a quote from the page it names: `[2] https://... — "..."`. */
+function definitionHasQuote(definition: string, url: string): boolean {
+  const rest = definition.slice(definition.indexOf(url) + url.length);
+  return QUOTE_IN_DEFINITION_RX.test(rest) && longQuotes(rest).some((quote) => SENTENCE_WORD_RX.test(quote.text));
 }
 
 function buildClaim(claim: string, sourceUrl: string, quote?: string): ClaimInput {
@@ -458,11 +573,66 @@ function endsQuote(line: string, opening: string): boolean {
   return next === -1 || next > at;
 }
 
-/** True when `next` goes on with the sentence of `current`, or names the source of its claim. */
+/** True when a line that has a source also has a quote, a number or a risky word that the source is for. */
+function makesOwnClaim(marked: string, riskyWords: string[]): boolean {
+  if (ATTRIBUTION_RX.test(marked)) return false;
+  if (longQuotes(marked).length > 0) return true;
+  // The first word does not count: "First published in [The Herald](url)".
+  const claim = marked.slice(0, Math.max(0, marked.indexOf('\uE000'))).replace(/^[*_]*\p{L}+/u, '');
+  return SENTENCE_WORD_RX.test(claim) && claimsOfPart(claim, [], riskyWords).length > 0;
+}
+
+/** True when a line has a quote and no words around it. */
+function isOnlyQuote(marked: string): boolean {
+  const quotes = findQuoteSpans(marked);
+  return quotes.length > 0 && !HAS_WORD_RX.test(marked.slice(0, quotes[0]?.start) + marked.slice(quotes.at(-1)?.end));
+}
+
+/**
+ * True when the cited line `next` tells who said the quote on the line above it, although it has a number:
+ * "Emmanuel Macron, 12 janvier 2020 ([Le Monde](url))". Below a line that is only a quote, any line
+ * that is no full sentence does.
+ */
+function tellsWhoSaid(quoteLine: string, next: string): boolean {
+  if (NEW_SENTENCE_RX.test(next)) return false;
+  const onlyQuote = isOnlyQuote(quoteLine);
+  if (longQuotes(next).length > 0) return onlyQuote && NAME_AND_TITLE_RX.test(next);
+  const isNamed = NAME_FIRST_RX.test(next);
+  const isSentence = FULL_STOP_RX.test(next);
+  return onlyQuote ? isNamed || !isSentence : isNamed && !isSentence;
+}
+
+/** True when a line only names a source: "[1]", "**[Guide](url)**", "Source: https://...". */
+function onlyNamesSource(marked: string, sources: Source[]): boolean {
+  return sources.length > 0 && SOURCE_LABEL_RX.test(marked.replace(MARK_RX, ''));
+}
+
+/**
+ * True when a segment that starts with a source ("[Guide](url)", then its quote) ends before `next`,
+ * because the same begins again there: `next` names a source in the same way, and a quote follows it.
+ */
+function nextPairStarts(first: string, next: string, afterNext: string, refs: Map<string, string>): boolean {
+  const nextSources: Source[] = [];
+  const nextMarked = markSources(next, refs, nextSources);
+  if (!onlyNamesSource(nextMarked, nextSources)) return false;
+  const firstSources: Source[] = [];
+  const firstMarked = markSources(first, refs, firstSources);
+  if (!onlyNamesSource(firstMarked, firstSources)) return false;
+  if (firstMarked.slice(0, firstMarked.indexOf('\uE000')) !== nextMarked.slice(0, nextMarked.indexOf('\uE000'))) return false;
+  const quoteSources: Source[] = [];
+  return longQuotes(markSources(afterNext, refs, quoteSources)).length > 0 && quoteSources.length === 0;
+}
+
+/**
+ * True when `next` goes on with the sentence of `current`, or names the source of its claim, or has
+ * the quote of the source that `current` names. `isFree` tells whether that source can belong to
+ * what follows.
+ */
 function continuesLine(
   current: string,
   next: string,
   hardBreak: boolean,
+  isFree: () => boolean,
   refs: Map<string, string>,
   riskyWords: string[]
 ): boolean {
@@ -472,17 +642,21 @@ function continuesLine(
   const nextSources: Source[] = [];
   const nextMarked = markSources(next, refs, nextSources);
 
-  if (nextSources.length > 0 && SOURCE_LABEL_RX.test(nextMarked.replace(MARK_RX, ''))) {
+  if (onlyNamesSource(nextMarked, nextSources)) {
     // The line names a source. It belongs here when a claim is still waiting for one.
     const marks = findMarks(marked, sources);
     const inside = marksInQuotes(marks, findQuoteSpans(marked));
     const lastSource = marks.filter((mark) => !inside.has(mark)).at(-1);
     return claimsOfPart(marked.slice(lastSource?.end ?? 0), sources, riskyWords).length > 0;
   }
-  if (hardBreak || LINE_IS_COMPLETE_RX.test(marked.trimEnd())) return false;
   const quoted = longQuotes(marked).length > 0;
   const nextQuoted = longQuotes(nextMarked).length > 0;
   const nextCited = nextSources.length > 0;
+  // The source stands above its quote: "According to [the guide](url):", or a line with only the source.
+  if (cited && !quoted && nextQuoted && !nextCited) {
+    if (INTRODUCES_RX.test(marked.trimEnd()) || (onlyNamesSource(marked, sources) && isFree())) return true;
+  }
+  if (hardBreak || LINE_IS_COMPLETE_RX.test(marked.trimEnd())) return false;
   // Two lines that each have a source are one sentence only when just the first one has a quote:
   // "iPhone ..." is a line of its own.
   if (/^\p{Ll}/u.test(next) && !(cited && nextCited && (!quoted || nextQuoted))) return true;
@@ -492,8 +666,16 @@ function continuesLine(
   if (cited) return nextQuoted && !nextCited;
   if (!quoted) return false;
   if (!nextCited) return claimsOfPart(nextMarked, nextSources, riskyWords).length === 0;
+  const endsWithQuote = ENDS_WITH_QUOTE_RX.test(marked.trimEnd());
+  if (
+    (endsWithQuote || NEW_SENTENCE_RX.test(nextMarked)) &&
+    makesOwnClaim(nextMarked, riskyWords) &&
+    !tellsWhoSaid(marked, nextMarked)
+  ) {
+    return false;
+  }
   // "[Another story](url) covers the weather" is about its link, and says nothing about the quote.
-  const link = ENDS_WITH_QUOTE_RX.test(marked.trimEnd()) ? LINK_AND_WORDS_RX.exec(nextMarked) : null;
+  const link = endsWithQuote ? LINK_AND_WORDS_RX.exec(nextMarked) : null;
   return !link || REPORTS_RX.test(nextMarked.slice(link[0].length));
 }
 
@@ -513,6 +695,17 @@ function joinWrappedLines(body: string[], refs: Map<string, string>, riskyWords:
     const limit = i + MAX_WRAPPED_LINES;
     const isContinuation = (index: number): boolean =>
       index < limit && lines[index]?.kind === 'text' && lines[index]?.depth === first.depth;
+    // A source under a line that has none was left over from that line.
+    const isFree = (): boolean => {
+      const before = lines[i - 1];
+      if (!before || before.kind === 'break') return true;
+      const sources: Source[] = [];
+      // The second of two sources in a row belongs to what the first one belongs to.
+      if (onlyNamesSource(markSources(before.text, refs, sources), sources)) return false;
+      if (first.kind === 'item' || INTRODUCES_RX.test(before.text)) return true;
+      markSources(segments.at(-1) ?? '', refs, sources);
+      return sources.length > 0;
+    };
 
     while ((first.kind === 'text' || first.kind === 'item') && isContinuation(last + 1)) {
       let upTo = last;
@@ -525,7 +718,8 @@ function joinWrappedLines(body: string[], refs: Map<string, string>, riskyWords:
       }
       if (
         upTo === last &&
-        continuesLine(segment, lines[last + 1]?.text ?? '', lines[last]?.hardBreak ?? false, refs, riskyWords)
+        !(last > i && isContinuation(last + 2) && nextPairStarts(first.text, lines[last + 1]?.text ?? '', lines[last + 2]?.text ?? '', refs)) &&
+        continuesLine(segment, lines[last + 1]?.text ?? '', lines[last]?.hardBreak ?? false, isFree, refs, riskyWords)
       ) {
         upTo = last + 1;
       }
@@ -557,31 +751,41 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
   const refs = new Map<string, string>();
   const body: string[] = [];
   let fence: Fence | null = null;
+  let calls: Set<string> | undefined;
 
-  for (const line of raw.split(/\r\n?|\n/)) {
+  const lines = raw.split(/\r\n?|\n/);
+  for (const [index, line] of lines.entries()) {
     if (fence) {
       if (isClosingFence(line, fence)) fence = null;
       continue;
     }
 
-    const open = FENCE_RX.exec(line);
-    if (open) {
-      const marker = open[1] ?? '';
-      const info = line.slice((open[0] ?? '').length);
-      if (!(marker.startsWith('`') && info.includes('`'))) {
-        fence = { char: marker.charAt(0), length: marker.length };
-        body.push('');
-        continue;
-      }
+    const open = openingFence(line);
+    if (open && (open.column === 0 || isClosedInItem(lines, index + 1, open, open.column))) {
+      fence = open;
+      body.push('');
+      continue;
     }
 
     const def = DEFINITION_RX.exec(line) ?? LOOSE_DEFINITION_RX.exec(line);
     if (def) {
       const label = normalizeLabel(def[1] ?? '');
-      const url = URL_RX.exec(def[2] ?? '')?.[0];
-      if (url) {
-        if (label && !refs.has(label)) refs.set(label, cleanUrl(url));
+      const definition = def[2] ?? '';
+      const match = URL_RX.exec(definition);
+      if (match) {
+        const url = cleanUrl(match[0]);
+        const urlIsFirst = /^\s*<?$/.test(definition.slice(0, match.index));
+        // "[Update]: The city says "..." ([source](url))" is a sentence, unless the text cites [Update].
+        if (!urlIsFirst && !/^\^|^\d+$/.test(label) && longQuotes(definition).length > 0) {
+          calls ??= new Set([...raw.matchAll(REF_CALL_RX)].map((call) => normalizeLabel(call[1] ?? '')));
+          if (!calls.has(label)) {
+            body.push(line);
+            continue;
+          }
+        }
+        if (label && !refs.has(label)) refs.set(label, url);
         body.push('');
+        if (urlIsFirst && definitionHasQuote(definition, url)) body.push(definition, '');
         continue;
       }
       if (label.startsWith('^')) {
@@ -595,7 +799,8 @@ export function parseMarkdownClaims(text: string, riskyWords: string[] = DEFAULT
 
   const claims: ClaimInput[] = [];
 
-  for (const segment of joinWrappedLines(body, refs, riskyWords)) {
+  const visible = withoutAttributes(body.join('\n')).split('\n');
+  for (const segment of joinWrappedLines(visible, refs, riskyWords)) {
     if (segment.length < MIN_SEGMENT_LENGTH) continue;
 
     const sources: Source[] = [];

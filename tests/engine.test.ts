@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
+import { DEFAULT_SOURCE_ADAPTERS } from '../src/adapters.js';
 import { formatReportMarkdown, verifyOutput } from '../src/engine.js';
 import { normalizeForMatch } from '../src/normalize.js';
 import type { ClaimInput, VerificationPolicy, VerifyOptions } from '../src/types.js';
@@ -284,6 +285,27 @@ describe('allowOmissions', () => {
     assert.equal(cache.size, 1);
     const { report } = await run([claim(quote)], routes, { cache });
     assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+  });
+});
+
+describe('dots that are on the page too', () => {
+  const page = html('<p>He waited... No. Then he said "I never saw that man in my life" and left the room.</p>');
+  const quote = 'He waited... No. Then he said "I never saw that man';
+
+  it('finds the quote as it stands before it is cut into parts', async () => {
+    const cache = new Map<string, { url: string; checkedAt: string }>();
+    for (const allowOmissions of [false, true]) {
+      const { report } = await run([claim(quote)], { [PAGE]: page }, { cache }, { allowOmissions });
+      assert.equal(report.claims[0]?.verdict, 'VERIFIED');
+      assert.doesNotMatch(report.claims[0]?.reason ?? '', /parts/);
+    }
+    assert.equal(cache.size, 1);
+  });
+
+  it('says why a quote with a short part is not found', async () => {
+    const { report } = await run([claim('Then he said it ... No')], { [PAGE]: page }, {}, { allowOmissions: true });
+    assert.equal(report.claims[0]?.verdict, 'REJECTED_QUOTE_NOT_FOUND');
+    assert.match(report.claims[0]?.reason ?? '', /A part of the quote is too short to check: 2 characters/);
   });
 });
 
@@ -590,5 +612,59 @@ describe('formatReportMarkdown', () => {
     assert.ok(formatReportMarkdown(pass).includes('## sanad: PASS'));
     const warn = await verifyOutput({ text: 'Nothing to see here.' }, testOptions(mockFetch({}).fetchImpl));
     assert.ok(formatReportMarkdown(warn).includes('## sanad: WARN'));
+  });
+});
+
+describe('spaces around a source URL', () => {
+  it('do not get a source past the domain lists', async () => {
+    for (const space of ['', ' ', '\n', '\u00A0', '\uFEFF', '\u3000', '\u2028', ' \u2009']) {
+      for (const sourceUrl of [space + PAGE, PAGE + space, space + PAGE + space]) {
+        for (const policy of [{ blockedDomains: ['example.org'] }, { allowedDomains: ['other.example'] }]) {
+          const { report, mock } = await run([claim(GOOD_QUOTE, { sourceUrl })], undefined, {}, policy);
+          assert.equal(report.claims[0]?.verdict, 'REJECTED_POLICY_VIOLATION', JSON.stringify(sourceUrl));
+          assert.equal(mock.calls.length, 0);
+        }
+        const { report } = await run([claim(GOOD_QUOTE, { sourceUrl })], undefined, {}, { allowedDomains: ['example.org'] });
+        assert.equal(report.claims[0]?.verdict, 'VERIFIED', JSON.stringify(sourceUrl));
+      }
+    }
+  });
+});
+
+describe('links to sections of one page', () => {
+  const sections = ['', '#history', '#:~:text=steel%20cantilever', '#a?b#c'];
+
+  it('read the page once, also when it is dead', async () => {
+    const claims = sections.map((s) => claim(GOOD_QUOTE, { sourceUrl: PAGE + s }));
+    const live = await run(claims);
+    assert.deepEqual(live.report.claims.map((c) => [c.verdict, c.sourceUrl]), claims.map((c) => ['VERIFIED', c.sourceUrl]));
+    assert.equal(live.mock.calls.length, 1);
+    const dead = await run(claims, { [PAGE]: { status: 503 } });
+    assert.deepEqual(new Set(dead.report.claims.map((c) => c.verdict)), new Set(['REJECTED_UNREACHABLE_SOURCE']));
+    assert.equal(dead.mock.calls.length, 2);
+  });
+
+  it('are different pages for a query string and for an adapter of the caller', async () => {
+    const claims = ['?p=1#x', '?p=2#x'].map((s) => claim(GOOD_QUOTE, { sourceUrl: PAGE + s }));
+    assert.equal((await run(claims)).mock.calls.length, 2);
+    const byFragment = {
+      id: 'x', name: 'x', description: 'x', priority: 1,
+      canHandle: () => true,
+      fetchText: async (url: string) => ({ text: url.endsWith('#history') ? GOOD_QUOTE : 'nothing', method: 'x' })
+    };
+    const { report } = await run(sections.map((s) => claim(GOOD_QUOTE, { sourceUrl: PAGE + s })), {}, { adapters: [byFragment] });
+    assert.deepEqual(report.claims.map((c) => c.verdict === 'VERIFIED'), [false, true, false, false]);
+  });
+
+  it('do not hand the page of one adapter to another', async () => {
+    const noFragments = {
+      id: 'x', name: 'x', description: 'x', priority: 50,
+      canHandle: (url: string) => url === PAGE,
+      fetchText: async () => ({ text: GOOD_QUOTE, method: 'x' })
+    };
+    for (const urls of [[`${PAGE}#page=3`, PAGE], [PAGE, `${PAGE}#page=3`]]) {
+      const { report } = await run(urls.map((sourceUrl) => claim(GOOD_QUOTE, { sourceUrl })), { [PAGE]: { status: 404 } }, { adapters: [noFragments, ...DEFAULT_SOURCE_ADAPTERS] });
+      assert.deepEqual(report.claims.map((c) => c.verdict === 'VERIFIED'), urls.map((url) => url === PAGE));
+    }
   });
 });

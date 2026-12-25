@@ -131,6 +131,13 @@ describe('htmlWebpageSourceAdapter', () => {
     assert.ok(!result.text.includes('x()'));
   });
 
+  it('offers the text with the readings above words as a second way to read a page', async () => {
+    const mock = mockFetch({ [url]: html('<p><ruby>\u4ECA\u65E5<rt>\u304D\u3087\u3046</rt></ruby>\u306F</p>') });
+    const result = await htmlWebpageSourceAdapter.fetchText(url, makeCtx(mock.fetchImpl));
+    assert.equal(result.text, '\u4ECA\u65E5\u306F');
+    assert.equal(await result.fallbackText?.(), '\u4ECA\u65E5\u304D\u3087\u3046\u306F');
+  });
+
   for (const type of ['text/plain; charset=utf-8', 'text/markdown', 'application/json']) {
     it(`keeps ${type} bodies as text with method http_text`, async () => {
       const body = type === 'application/json' ? '{"a": "<b>kept</b>"}' : '# Title\n\n<b>kept</b> as is';

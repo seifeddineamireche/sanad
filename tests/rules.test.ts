@@ -126,3 +126,21 @@ describe('numbers with something attached', () => {
     }
   });
 });
+
+describe('entries that hold more than one domain', () => {
+  const entries = ['a.example,bad.example', 'a.example;bad.example', "'bad.example'", '"bad.example"', 'bad.example,', '$DOMAIN', '(bad.example)',
+    'a.example\nbad.example', 'a.example\tbad.example', '\u201Cbad.example\u201D', '\u00ABbad.example\u00BB', 'a.example\u060Cbad.example', 'a.example\uFF0Cbad.example', 'bad..example'];
+  for (const entry of entries) {
+    it(`refuses ${JSON.stringify(entry)}`, () => {
+      const findings = domainFindings('https://bad.example/x', { blockedDomains: [entry] });
+      assert.deepEqual(findings.map((f) => [f.severity, f.claimIndex]), [['error', undefined]]);
+    });
+  }
+  it('keeps names that are valid', () => {
+    for (const entry of ['ru', 'a_b.example', '_x.example', '-a.example', 'a--b.example', '1.2.3.4', '[2606:4700::1]', 'https://[2606:4700::1]:8443/', '\u05E6\u05D4\u05F4\u05DC.example', 'l\u00B7l.example', 'example\u3002com', '\u2665.example']) {
+      assert.deepEqual(domainFindings('https://ok.test/x', { blockedDomains: [entry] }), [], entry);
+      const host = new URL(entry.startsWith('https') ? entry : `http://${entry}`).hostname;
+      assert.equal(domainFindings(`https://${host}/x`, { blockedDomains: [entry] }).length, 1, entry);
+    }
+  });
+});

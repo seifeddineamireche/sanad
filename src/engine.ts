@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { DEFAULT_SOURCE_ADAPTERS, SourceAdapterRegistry } from './adapters.js';
+import {
+  DEFAULT_SOURCE_ADAPTERS,
+  htmlWebpageSourceAdapter,
+  SourceAdapterRegistry,
+  wikipediaSourceAdapter
+} from './adapters.js';
 import { hostOf } from './domains.js';
 import {
   containsQuoteParts,
@@ -19,6 +24,7 @@ import type {
   ClaimVerdict,
   ClaimVerificationResult,
   OverallDecision,
+  SourceAdapter,
   VerificationInput,
   VerificationPolicy,
   SourceFetchContext,
@@ -134,12 +140,11 @@ export async function verifyOutput(
 
   const policyFindings = rules.flatMap((rule) => rule.evaluate({ text: input.text, claims }, policy));
 
-  // One fetch per URL per run. Failed fetches are kept too, so a dead URL cited by
+  // One fetch per page per run. Failed fetches are kept too, so a dead URL cited by
   // several claims is not retried for each of them.
   const pageMemo = new Map<string, Promise<LoadedPage>>();
 
-  const fetchPage = async (url: string): Promise<LoadedPage> => {
-    const adapter = adapterRegistry.resolve(url);
+  const fetchPage = async (url: string, adapter: SourceAdapter | undefined): Promise<LoadedPage> => {
     if (!adapter) {
       throw new Error(`no source adapter handles ${url}`);
     }
@@ -154,10 +159,15 @@ export async function verifyOutput(
   };
 
   const loadPage = (url: string): Promise<LoadedPage> => {
-    let pending = pageMemo.get(url);
+    const adapter = adapterRegistry.resolve(url);
+    // "#section" and "#:~:text=..." are not sent to the server, so such links are one page. An adapter
+    // of the caller may read them, and its pages stay apart from those of the built-in adapters: hence "#".
+    const isBuiltIn = adapter === htmlWebpageSourceAdapter || adapter === wikipediaSourceAdapter;
+    const key = isBuiltIn ? `#${url.replace(/#.*/s, '')}` : url;
+    let pending = pageMemo.get(key);
     if (!pending) {
-      pending = fetchPage(url);
-      pageMemo.set(url, pending);
+      pending = fetchPage(url, adapter);
+      pageMemo.set(key, pending);
     }
     return pending;
   };
@@ -232,24 +242,29 @@ export async function verifyOutput(
     }
 
     const needle = hasQuote ? quote : claim;
-    const cutParts = hasQuote && policy.allowOmissions ? splitAtOmissions(needle) : [];
     // "[500]" in a quote may be a figure, so it is compared and not removed like a citation marker.
     const bracketedFigures = hasBracketedFigure(needle);
     const needleOptions: MatchOptions = { ...matchOptions, bracketedFigures };
-    const parts = (cutParts.length > 0 ? cutParts : [needle]).map((part) => normalizeForMatch(part, needleOptions));
-    const inParts = parts.length > 1;
-    // Each part has to be long enough on its own: a few common words can be found on any page.
-    const needleLength = Math.min(...parts.map((part) => part.replace(/[ _]/g, '').length));
-    if (needleLength < policy.minQuoteLength) {
+    const lengthOf = (normalized: string) => normalized.replace(/[ _]/g, '').length;
+    const whole = normalizeForMatch(needle, needleOptions);
+    if (lengthOf(whole) < policy.minQuoteLength) {
       return result(
         'REJECTED_QUOTE_NOT_FOUND',
-        `${inParts ? 'A part of the quote' : subject} is too short to check: ${needleLength} characters after normalization, the minimum is ${policy.minQuoteLength}.`
+        `${subject} is too short to check: ${lengthOf(whole)} characters after normalization, the minimum is ${policy.minQuoteLength}.`
       );
     }
+    const cutParts = hasQuote && policy.allowOmissions ? splitAtOmissions(needle) : [];
+    const parts = cutParts.map((part) => normalizeForMatch(part, needleOptions));
+    // Each part has to be long enough on its own: a few common words can be found on any page.
+    const shortestPart = Math.min(...parts.map(lengthOf));
+    // The dots can be on the page too, so the whole quote is looked for before its parts.
+    const forms = [[whole]];
+    if (parts.length > 0 && shortestPart >= policy.minQuoteLength) forms.push(parts);
 
     const mode = (policy.exactArabic ? '\nexactArabic' : '') + (bracketedFigures ? '\nbracketedFigures' : '');
-    const cacheKey = createHash('sha256').update(`${sourceUrl}\n${parts.join('\n...\n')}${mode}`).digest('hex');
-    const cached = useCache ? cache?.get(cacheKey) : undefined;
+    const cacheKeyOf = (form: string[]) =>
+      createHash('sha256').update(`${sourceUrl}\n${form.join('\n...\n')}${mode}`).digest('hex');
+    const cached = useCache ? forms.map((form) => cache?.get(cacheKeyOf(form))).find(Boolean) : undefined;
     if (cached) {
       const redirect = redirectOf(sourceUrl, cached.finalUrl);
       const error = redirect && redirectError(item, index, redirect);
@@ -261,11 +276,11 @@ export async function verifyOutput(
       );
     }
 
-    const isOn = (page: PageText): boolean => {
+    const formOn = (page: PageText): string[] | undefined => {
       const normalized = bracketedFigures
         ? (page.withFigures ??= normalizeForMatch(page.text, needleOptions))
         : page.normalized;
-      return containsQuoteParts(normalized, parts, MAX_OMISSION_LENGTH);
+      return forms.find((form) => containsQuoteParts(normalized, form, MAX_OMISSION_LENGTH));
     };
 
     try {
@@ -275,35 +290,35 @@ export async function verifyOutput(
       if (error) return result('REJECTED_POLICY_VIOLATION', error, { method: page.method });
       const redirected = redirectNote(redirect);
       let searched = page.main;
-      let method: string | undefined;
-
-      if (isOn(page.main)) {
-        method = page.method;
-      } else if (page.loadFallback) {
+      let method = page.method;
+      let form = formOn(page.main);
+      if (!form && page.loadFallback) {
         searched = await page.loadFallback();
-        if (isOn(searched)) {
-          method = 'html_fallback';
-        }
+        method = 'html_fallback';
+        form = formOn(searched);
       }
 
-      if (method) {
-        cache?.set(cacheKey, {
+      if (form) {
+        cache?.set(cacheKeyOf(form), {
           url: sourceUrl,
           checkedAt: new Date().toISOString(),
           ...(redirect ? { finalUrl: redirect.finalUrl } : {})
         });
         const where = method === 'html_fallback' ? 'in the full HTML of the page' : `on the page (${method})`;
-        const how = inParts
-          ? `found in ${parts.length} parts, in order, ${where}. The text left out between them was not checked.`
+        const how = form.length > 1
+          ? `found in ${form.length} parts, in order, ${where}. The text left out between them was not checked.`
           : `found word for word ${where}.`;
         return result('VERIFIED', `${subject} ${how}${redirected}`, { method });
       }
 
       const closestSnippet = findClosestSnippet(searched.text, needle);
       if (hasQuote) {
-        const reason = inParts
-          ? `The ${parts.length} parts of the quote are not all on ${sourceUrl} word for word, in order and close together.`
-          : `Quote is not on ${sourceUrl} word for word.`;
+        let reason = `Quote is not on ${sourceUrl} word for word.`;
+        if (parts.length > 1 && forms.length > 1) {
+          reason = `The ${parts.length} parts of the quote are not all on ${sourceUrl} word for word, in order and close together.`;
+        } else if (parts.length > 1) {
+          reason += ` A part of the quote is too short to check: ${shortestPart} characters after normalization, the minimum is ${policy.minQuoteLength}.`;
+        }
         return result('REJECTED_QUOTE_NOT_FOUND', reason + redirected, { method: page.method, closestSnippet });
       }
       return result(

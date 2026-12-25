@@ -1,8 +1,9 @@
 /**
  * Named character references of the HTML standard that decode to one character: all 252 names of
  * HTML 4, and the HTML 5 names for Latin, Greek and Cyrillic letters, ASCII and general
- * punctuation, and fractions. Mathematical alphabets and most symbols are left out.
- * Each entry is `name:code point in hexadecimal`, in code point order.
+ * punctuation, and fractions. Mathematical alphabets and most symbols are left out, except the ones that
+ * people write by hand, which stand at the end.
+ * Each entry is `name:code point in hexadecimal`.
  */
 const TABLE = `
 Tab:9 NewLine:a excl:21 QUOT:22 quot:22 num:23 dollar:24 percnt:25 AMP:26 amp:26 apos:27 lpar:28 rpar:29
@@ -62,10 +63,14 @@ notin:2209 ni:220b prod:220f sum:2211 minus:2212 lowast:2217 radic:221a prop:221
 or:2228 cap:2229 cup:222a int:222b there4:2234 sim:223c cong:2245 asymp:2248 ne:2260 equiv:2261 le:2264
 ge:2265 sub:2282 sup:2283 nsub:2284 sube:2286 supe:2287 oplus:2295 otimes:2297 perp:22a5 sdot:22c5 lceil:2308
 rceil:2309 lfloor:230a rfloor:230b loz:25ca spades:2660 clubs:2663 hearts:2665 diams:2666 lang:27e8 rang:27e9
+numero:2116 copysr:2117 rx:211e leftarrow:2190 uparrow:2191 rightarrow:2192 downarrow:2193 leftrightarrow:2194
+Leftarrow:21d0 Rightarrow:21d2 mp:2213 approx:2248 leq:2264 geq:2265 nlt:226e ngt:226f nle:2270 nge:2271
+squ:25a1 square:25a1 squf:25aa utrif:25b4 rtrif:25b8 dtrif:25be ltrif:25c2 bigstar:2605 starf:2605 star:2606
+phone:260e female:2640 male:2642 check:2713 checkmark:2713 cross:2717 langle:27e8 rangle:27e9
 fflig:fb00 filig:fb01 fllig:fb02 ffilig:fb03 ffllig:fb04
 `;
 
-export const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map(
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map(
   TABLE.trim()
     .split(/\s+/)
     .map((entry) => {
@@ -73,3 +78,51 @@ export const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map(
       return [name, String.fromCodePoint(Number.parseInt(code, 16))];
     })
 );
+
+/** The names that browsers also read without the ";", as in "caf&eacute a" and "AT&ampT". */
+const NAMES_WITHOUT_SEMICOLON = `
+AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT Iacute Icirc
+Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN Uacute Ucirc Ugrave Uuml Yacute
+aacute acirc acute aelig agrave amp aring atilde auml brvbar ccedil cedil cent copy curren deg divide eacute
+ecirc egrave eth euml frac12 frac14 frac34 gt iacute icirc iexcl igrave iquest iuml laquo lt macr micro middot
+nbsp not ntilde oacute ocirc ograve ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy
+sup1 sup2 sup3 szlig thorn times uacute ucirc ugrave uml uuml yacute yen yuml
+`;
+
+/** The longest such name at the start of a text. */
+const NAME_WITHOUT_SEMICOLON_RX = new RegExp(
+  `^(?:${NAMES_WITHOUT_SEMICOLON.trim()
+    .split(/\s+/)
+    .sort((a, b) => b.length - a.length)
+    .join('|')})`
+);
+
+const ENTITY_RX = /&(?:#(\d{1,7});?|#[xX]([0-9a-fA-F]{1,6});?|([a-zA-Z][a-zA-Z0-9]{1,31})(;?))/g;
+
+// What &#128; to &#159; mean: browsers read these numbers as windows-1252, so &#156; is "œ".
+const C1_AS_WINDOWS_1252 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
+
+function decodeEntity(
+  match: string,
+  decimal: string | undefined,
+  hex: string | undefined,
+  name: string | undefined,
+  semicolon: string | undefined
+): string {
+  if (name !== undefined) {
+    if (semicolon) return NAMED_ENTITIES.get(name) ?? NAMED_ENTITIES.get(name.toLowerCase()) ?? match;
+    const start = NAME_WITHOUT_SEMICOLON_RX.exec(name)?.[0];
+    return start === undefined ? match : `${NAMED_ENTITIES.get(start) ?? ''}${match.slice(1 + start.length)}`;
+  }
+  const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(hex ?? '', 16);
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return '\uFFFD';
+  }
+  if (code >= 0x80 && code <= 0x9f) return C1_AS_WINDOWS_1252.charAt(code - 0x80);
+  return String.fromCodePoint(code);
+}
+
+/** Decodes the character references of an HTML text in one pass. */
+export function decodeEntities(text: string): string {
+  return text.replace(ENTITY_RX, decodeEntity);
+}

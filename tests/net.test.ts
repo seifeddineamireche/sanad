@@ -442,3 +442,76 @@ describe('fetchWithRetry', () => {
     assert.deepEqual(calls, ['example.com']);
   });
 });
+
+describe('raw bytes in a Location header', () => {
+  const raw = (text: string) => Buffer.from(text, 'utf8').toString('latin1');
+  const finalUrl = async (location: string): Promise<string> => {
+    const asked: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      asked.push(url);
+      return asked.length === 1 ? new Response(null, { status: 301, headers: { location } }) : new Response('ok');
+    }) as unknown as typeof fetch;
+    return (await safeFetch('https://example.com/old', makeCtx(fetchImpl))).url;
+  };
+
+  it('requests an address in raw UTF-8 like a browser does', async () => {
+    const path = '/\u0645\u0642\u0627\u0644?q=\u0451';
+    assert.equal(await finalUrl(raw(path)), new URL(path, 'https://example.com').href);
+    const host = 'https://\u0645\u0648\u0642\u0639.\u0645\u0635\u0631/\u0623';
+    assert.equal(await finalUrl(raw(host)), new URL(host).href);
+    assert.equal(await finalUrl(raw('/%D9%85/\u0645')), 'https://example.com/%D9%85/%D9%85');
+  });
+
+  it('keeps bytes of another encoding, and does not change ASCII', async () => {
+    assert.equal(await finalUrl('/caf\u00E9'), 'https://example.com/caf%E9');
+    assert.equal(await finalUrl('/a%20b?c=%C3%A9#d'), 'https://example.com/a%20b?c=%C3%A9#d');
+  });
+
+  it('checks the address that the bytes stand for', async () => {
+    await assert.rejects(finalUrl(raw('http://\uFF11\uFF12\uFF17.0.0.1/')), UnsafeUrlError);
+  });
+});
+
+describe('a failed name lookup', () => {
+  const failing = (code: string, times: number, then: string[] = ['93.184.216.34']) => {
+    const state = { lookups: 0 };
+    const lookup = async () => {
+      if (++state.lookups <= times) throw Object.assign(new Error(`getaddrinfo ${code}`), { code });
+      return then;
+    };
+    return { state, lookup };
+  };
+  const url = 'https://example.com/a';
+
+  it('is retried when the name server did not answer', async () => {
+    for (const code of ['EAI_AGAIN', 'ETIMEOUT']) {
+      const mock = mockFetch({ [url]: { body: 'ok' } });
+      const { state, lookup } = failing(code, 2);
+      assert.equal((await fetchWithRetry(url, makeCtx(mock.fetchImpl, { lookup }))).text, 'ok');
+      assert.equal(state.lookups, 3);
+      assert.equal(mock.calls.length, 1);
+    }
+  });
+
+  it('is final when the host does not exist, and after the last attempt', async () => {
+    for (const [code, lookups] of [['ENOTFOUND', 1], ['EAI_AGAIN', 3]] as const) {
+      const mock = mockFetch({ [url]: { body: 'ok' } });
+      const { state, lookup } = failing(code, 99);
+      await assert.rejects(fetchWithRetry(url, makeCtx(mock.fetchImpl, { lookup })), (err: Error) => {
+        assert.ok(err instanceof UnsafeUrlError);
+        assert.equal(err.message, 'could not resolve host example.com');
+        return true;
+      });
+      assert.equal(state.lookups, lookups);
+      assert.equal(mock.calls.length, 0);
+    }
+  });
+
+  it('does not weaken the check of the address', async () => {
+    const mock = mockFetch({ [url]: { body: 'secret' } });
+    const { state, lookup } = failing('EAI_AGAIN', 1, ['10.0.0.5']);
+    await assert.rejects(fetchWithRetry(url, makeCtx(mock.fetchImpl, { lookup })), /private address 10\.0\.0\.5/);
+    assert.equal(state.lookups, 2);
+    assert.equal(mock.calls.length, 0);
+  });
+});

@@ -18,7 +18,7 @@ sanad downloads the pages that the checked text cites, so the cited URLs are unt
 - For host names, sanad resolves the name and refuses the request if the name resolves to no address or to any private address.
 - Redirects are followed by hand, at most 5 by default. Every hop goes through the same checks as the first URL, so a public page cannot redirect the check to a private address.
 - The response body is capped at 5,000,000 bytes by default. A larger `Content-Length` is refused at once, and a streamed body is cut off at the cap.
-- Each request has a timeout (15,000 ms by default) and a limited number of attempts (3 by default). Only network errors, timeouts, 429 and 5xx responses are retried.
+- Each request has a timeout (15,000 ms by default) and a limited number of attempts (3 by default). Only network errors, timeouts, 429 and 5xx responses are retried, and so is a name server that does not answer. The address is checked again on every attempt.
 - The domain lists of a policy are applied to the cited URL and to the host that it redirects to.
 - Text from a page is printed without control characters, so it cannot act on your terminal.
 - Pages are only turned into text, in time that grows with their size and not with their markup. Scripts are never executed and no browser is started.

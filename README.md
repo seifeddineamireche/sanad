@@ -72,7 +72,7 @@ sanad: BLOCK - 1 of 2 claims verified (score 50/100)
 | `--lenient` | Sets `strictMode` to false. |
 | `--exact-arabic` | Sets `exactArabic` to true. |
 | `--allow-omissions` | Sets `allowOmissions` to true. |
-| `--timeout <ms>` | Timeout of each HTTP request. |
+| `--timeout <ms>` | Timeout of each HTTP request, default 15000. Pages are read one after the other and each has 3 attempts, so a server that never answers costs about 46 seconds per page. |
 | `--allow-private-hosts` | Allow sources on private addresses. Only for trusted local testing. |
 | `-q`, `--quiet` | Print only the summary line (text format). |
 | `-h`, `--help` / `-v`, `--version` | Usage / version. |
@@ -127,10 +127,10 @@ Input is either `text` (parsed as Markdown, see below) or explicit `claims`: `{ 
 
 ### Parsing Markdown
 
-- Fenced code blocks and headings are skipped.
+- Fenced code blocks and headings are skipped, and so are the attributes of HTML tags in lowercase (`alt="..."`), except in tags such as `<citation url="..." quote="...">`. A link written as `<a href="...">` is a link.
 - List markers (`-`, `*`, `+`, a bullet, `1.` or `1)`) are removed. A line that starts with "2024 was ..." keeps its number.
-- Reference definitions (`[1]: https://...`) and footnotes (`[^1]: https://...`) are collected and are not claims.
-- Text is read line by line. A wrapped line is joined to the one before it when a quote is still open, when it starts with a lowercase letter, when it only names the source, or when one of the two has a quote and the other its source. A line that makes a claim of its own stays apart, and so does one that is about its link, such as "[Another story](url) covers the weather" after a line that ends with a quote. Lines are never joined across paragraphs, list items, table rows or headings.
+- Reference definitions (`[1]: https://...`) and footnotes (`[^1]: https://...`) are collected and are not claims. When a definition starts with the URL and a quote follows behind a dash, a colon, a bracket or words (`[2] https://... — "..."`), the quote is checked against that URL. Quotation marks right after the URL, or around words that are all short or start with a capital, are read as a title and not checked.
+- Text is read line by line. A wrapped line is joined to the one before it when a quote is still open, when it starts with a lowercase letter, when it only names the source or who said the quote, or when one of the two has a quote and the other its source, as in `According to [the guide](url):` with the quote below it. A line that makes a claim of its own stays apart, and so does one that is about its link, such as "[Another story](url) covers the weather" after a line that ends with a quote. Lines are never joined across paragraphs, list items, table rows or headings.
 - The URL of a line is taken, in this order, from an inline link, from a reference or footnote call (`[1]`, `[^1]`), or from a bare URL. Trailing `.,;:!?)` is stripped. Images are not sources, and neither is a link on some of the words of a quote, or a source that the text sets apart ("Unlike https://...", "على عكس [الموقع](url)"), when the text names another source. `[1][2]` is two citations; the first one is used.
 - Each quoted span of 10 characters or more, in `"..."`, `“...”`, `„...“` or `«...»`, becomes its own claim and gets the URL of its line. A line without a quote becomes one claim if it has a URL, a number or a risky word. A number can have a unit attached (`$50bn`, `5kg`); ordinals such as `20th` and names such as `5G` or `3D` are not numbers.
 - A line that cites more than one URL is split at its sentence ends, and each part is read as if it were a line of its own. A sentence without a URL goes with the next sentence that has one. When one part has several quotes and several URLs, a citation right after a quote belongs to that quote, and so does a source in words such as "appears at https://...".
@@ -184,7 +184,7 @@ Pass a `policy` in the input, or `--policy file.json` on the command line. Missi
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `strictMode` | `true` | In strict mode a claim with no source, or with no direct quote and a text that is not on the page word for word, is rejected. When false it is reported as unsupported (WARN). Uncited numbers are an error in strict mode and a warning otherwise. |
-| `requireCitationsForNumbers` | `true` | A claim with a number and no source URL is flagged. |
+| `requireCitationsForNumbers` | `true` | A claim with a number and no source URL is flagged with a finding of its own. When false only this finding is left out: the claim itself still has no source, so it is rejected in strict mode and unsupported otherwise. |
 | `minQuoteLength` | `12` | Smallest needle, counted in normalized characters without spaces. |
 | `allowedDomains` | `[]` | If not empty, only these domains (and their subdomains) may be cited. `*.example.com` and `https://example.com` mean the same as `example.com`. An entry that is not a domain is an error. |
 | `blockedDomains` | `[]` | These domains (and their subdomains) may not be cited. Written like `allowedDomains`. |
@@ -197,7 +197,7 @@ When a source redirects to another host, the report names that host and the two 
 
 ### Quotes that leave out text
 
-By default a quote such as "designed the tower ... by 1889" is rejected, because those words are not next to each other on the page. With `allowOmissions` (`--allow-omissions`) the quote is cut at `...`, `…`, `[...]` or `(...)` and it is verified when:
+By default a quote such as "designed the tower ... by 1889" is rejected, because those words are not next to each other on the page. With `allowOmissions` (`--allow-omissions`) the quote is looked for as it stands and then cut at `...`, `…`, `[...]` or `(...)`, and it is verified when:
 
 - every part is on the page word for word, and has at least `minQuoteLength` characters;
 - the parts are in the same order as in the quote;
@@ -211,8 +211,10 @@ Both the page and the quote are normalized before comparing, so cosmetic differe
 
 1. Unicode NFKC, then lower case.
 2. Citation markers such as `[12]`, `[a]`, `[note 3]` and `[citation needed]` are removed. A year on its own, as in `[2019] UKSC 41`, is kept, and `[T]he` is read as `The`. A number in brackets that stands apart, as in `killed [20] people`, can be a figure: when the quote has one, it has to be on the page too. One that follows a word directly, as in `1889[12]`, is always read as a marker.
-3. Arabic is folded: tatweel, the diacritics and the Quranic marks are removed; the alef forms أ إ آ ٱ become ا; ى becomes ي; ة becomes ه; Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9) become 0 to 9. Hebrew points are removed as well.
-4. Numbers are kept whole: `1,200,000`, `1'200'000` and `1200000` are the same number, also with no-break or thin spaces, and `200,000`, `3.5`, `-5` and `10^6` are different from `1,200,000`, `3-5`, `5` and `106`. A `%` or currency sign next to a number, and `<`, `>`, `≤`, `≥` or `≠` before one, count as words. `-$5`, `$-5` and `−$5` are the same, `±5` is not `5`, and `.5` is `0.5`.
+3. Arabic is folded: tatweel, the diacritics and the Quranic marks are removed; the alef forms أ إ آ ٱ become ا; ى becomes ي; ة becomes ه; Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9) become 0 to 9. Hebrew points and Cyrillic stress marks are removed as well, digits of other scripts such as Hindi, Bengali and Thai become 0 to 9, `ʼ` is an apostrophe, `İ` is `i`, and `™` is left out.
+4. Numbers are kept whole: `1,200,000`, `1'200'000` and `1200000` are the same number, also with no-break or thin spaces, and `200,000`, `3.5`, `-5` and `10^6` are different from `1,200,000`, `3-5`, `5` and `106`. A `%` or currency sign next to a number, and `<`, `>`, `≤`, `≥` or `≠` before one, count as words. `>=` is `≥`, `<=` is `≤`, `%50` is `50%`, and a `$` after a number (`5$`) is not compared. `-$5`, `$-5` and `−$5` are the same, `±5` is not `5`, and `.5` is `0.5`.
+   - A fraction is one number: `½` is `1/2`, and `2½` is `2 1/2`. That goes for the fractions that have a character of their own; `24/7` and `9/11` are two numbers. `1·5` is `1.5`, and `1،200` is `1,200`.
+   - A `+` after a word or a number counts, so `BB+` and `HER2+` are not `BB` and `HER2-`. A `-` after a word cannot be told from a dash and does not count: a page with `BB-` matches a quote with `BB`.
    - Ordinary spaces are ambiguous: `3 200` is one number in "3 200 people" and two in "On May 3 200 people came". A page with `3 200` therefore only matches a quote that has `3 200`, and not `3200`, `3,200` or a quote that starts at `200`.
    - A hyphen or an en dash with a space after it is a dash. The minus sign `−` with a space after it is a sign after a word ("reached − 40") and a subtraction after a number or a single letter ("n − 1").
 5. Every other character that is not a letter or a number is a separator. In scripts that are written without spaces, such as Chinese, Japanese and Thai, every letter is a word.
@@ -220,7 +222,7 @@ Both the page and the quote are normalized before comparing, so cosmetic differe
 
 A quote matches only as whole words, so "cat" does not match inside "category". Folding means that words which differ only by those marks are treated as the same word; this is intended, and it is a looser match than an exact string comparison. For example "على" (on) and "علي" (Ali) are the same word by default, because many pages write one for the other. With `exactArabic` (`--exact-arabic`) ى and ي, and ة and ه, stay different letters; diacritics, tatweel and the alef forms are still folded.
 
-HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<iframe>`, `<svg>` and footnote markers (Wikipedia citations, and a `<sup>` that only links to a note) are dropped, block elements become line breaks, and entities are decoded. In broken HTML sanad goes by what a browser shows: a script or a comment that is never closed hides the rest of the page. Text that is hidden with CSS is still read. An exponent is written with `^`, so 10<sup>6</sup> is `10^6` and not `106`.
+HTML is converted to text first: `<head>`, comments, scripts, styles, `<noscript>`, `<template>`, `<iframe>`, `<svg>` and footnote markers (Wikipedia citations, and a `<sup>` that only links to a note) are dropped, block elements become line breaks, and entities are decoded. In broken HTML sanad goes by what a browser shows: a script or a comment that is never closed hides the rest of the page. Text that is hidden with CSS is still read. An exponent is written with `^`, so 10<sup>6</sup> is `10^6` and not `106`; the same goes for MathML, where a fraction is written with `/`. The small readings above Japanese words (`<ruby>`) are left out, and a quote that includes them is found as well.
 
 ## Built-in sources
 
@@ -246,7 +248,7 @@ const arxiv = defineSourceAdapter({
   canHandle: (url) => url.startsWith('https://arxiv.org/abs/'),
   async fetchText(url, ctx) {
     const res = await fetchWithRetry(url, ctx, 'text/html');
-    return { text: htmlToPlainText(res.text), method: 'arxiv_html' };
+    return { text: htmlToPlainText(res.text), method: 'arxiv_html', finalUrl: res.url };
   }
 });
 
@@ -263,7 +265,7 @@ const noDraft = definePolicyRule({
 await verifyOutput({ text: '...' }, { adapters: [arxiv], rules: [noDraft] });
 ```
 
-`text` has to be plain text: in raw HTML a quote that crosses a tag is not found, and words inside a script are. `adapters` and `rules` replace the built-in lists. Always fetch through `fetchWithRetry` or `safeFetch` with the context you receive, so the safety checks apply. See [CONTRIBUTING.md](CONTRIBUTING.md).
+`text` has to be plain text: in raw HTML a quote that crosses a tag is not found, and words inside a script are. `finalUrl` is the address after redirects: without it the report does not name another host, and the domain lists are only applied to the cited URL. `adapters` and `rules` replace the built-in lists. Always fetch through `fetchWithRetry` or `safeFetch` with the context you receive, so the safety checks apply. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limitations
 

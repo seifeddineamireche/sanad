@@ -28,7 +28,7 @@ runs:
       working-directory: ${{ github.action_path }}
       run: |
         node -e 'if (Number(process.versions.node.split(".")[0]) < 20) { console.error("sanad needs Node.js 20 or later, found " + process.version); process.exit(1); }'
-        npm ci --no-audit --no-fund --silent
+        npm ci --include=dev --no-audit --no-fund --silent
         npm run build --silent
 
     - name: Check quotes

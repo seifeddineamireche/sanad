@@ -35,7 +35,7 @@ An adapter turns a URL into text.
 2. Give it a unique `id` and a `priority`. Adapters with a higher priority are tried first.
 3. `canHandle(url)` must be a cheap, pure check.
 4. `fetchText(url, ctx)` must fetch with `fetchWithRetry` or `safeFetch` and the `ctx` it receives. Never call `fetch` directly: that skips the private-address checks, size cap and redirect checks.
-5. Return `{ text, method }`, where `text` is plain text: pass HTML through `htmlToPlainText`. Add `fallbackText` if a second way to read the page exists.
+5. Return `{ text, method, finalUrl }`, where `text` is plain text: pass HTML through `htmlToPlainText`. `finalUrl` is the `url` of the response; without it the domain lists are not applied to the host that a source redirects to. Leave it out only when the text comes from an API and not from the cited page. Add `fallbackText` if a second way to read the page exists.
 6. Add it to `DEFAULT_SOURCE_ADAPTERS` only if it is generally useful; otherwise document how to pass it through `VerifyOptions.adapters`.
 7. Write tests with stubbed fetches, including a failing response.
 

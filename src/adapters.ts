@@ -1,4 +1,5 @@
 import { fetchWithRetry } from './net.js';
+import { hasRubyReadings } from './markup.js';
 import { htmlToPlainText } from './normalize.js';
 import { defineSourceAdapter, type SourceAdapter, type SourceFetchContext } from './types.js';
 
@@ -108,7 +109,7 @@ export const wikipediaSourceAdapter = defineSourceAdapter({
       method: 'wikipedia_api',
       fallbackText: async () => {
         const html = await fetchWithRetry(url, ctx, HTML_ACCEPT);
-        return htmlToPlainText(html.text);
+        return htmlToPlainText(html.text, { rubyReadings: true });
       }
     };
   }
@@ -135,7 +136,11 @@ export const htmlWebpageSourceAdapter = defineSourceAdapter({
     }
     // A server that sends no Content-Type is most often serving HTML.
     if (mediaType === '' || HTML_TYPES.has(mediaType)) {
-      return { text: htmlToPlainText(response.text), method: 'html_page', finalUrl: response.url };
+      const html = response.text;
+      const page = { text: htmlToPlainText(html), method: 'html_page', finalUrl: response.url };
+      if (!hasRubyReadings(html)) return page;
+      // A quote that was copied from the page can have the readings in it.
+      return { ...page, fallbackText: () => Promise.resolve(htmlToPlainText(html, { rubyReadings: true })) };
     }
     // The header is written by the server, so it is only repeated when it looks like a media type.
     throw new Error(`unsupported content type${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(mediaType) ? ` ${mediaType}` : ''}`);

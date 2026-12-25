@@ -23,8 +23,8 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** A URL that sanad refuses to fetch: bad scheme, credentials, or a private or unresolvable host. */
 export class UnsafeUrlError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'UnsafeUrlError';
   }
 }
@@ -241,8 +241,8 @@ export async function assertPublicUrl(
   let addresses: unknown;
   try {
     addresses = await ctx.lookup(host);
-  } catch {
-    throw new UnsafeUrlError(`could not resolve host ${host}`);
+  } catch (err) {
+    throw new UnsafeUrlError(`could not resolve host ${host}`, { cause: err });
   }
   if (!Array.isArray(addresses) || addresses.length === 0) {
     throw new UnsafeUrlError(`could not resolve host ${host}`);
@@ -387,8 +387,12 @@ async function readBody(response: Response, maxBytes: number, contentType: strin
 }
 
 function resolveRedirect(location: string, base: string): string {
+  // Headers.get gives each raw byte as one character. Browsers request those bytes as they are, so
+  // that an address in UTF-8 (nginx: "return 301 https://$host$uri") works; new URL() would encode
+  // each of them again.
+  const escaped = location.replace(/[\u0080-\u00ff]/g, (byte) => `%${byte.charCodeAt(0).toString(16).toUpperCase()}`);
   try {
-    return new URL(location, base).href;
+    return new URL(escaped, base).href;
   } catch {
     throw new PermanentFetchError('invalid redirect location');
   }
@@ -501,12 +505,19 @@ function retryAfterMs(header: string | null): number | undefined {
   return Math.min(MAX_RETRY_AFTER_MS, Number(value) * 1000);
 }
 
+/** A name server did not answer. "There is no such host" (ENOTFOUND) is an answer, and stays final. */
+function isTemporaryLookupError(err: UnsafeUrlError): boolean {
+  const code = (err.cause as { code?: unknown } | undefined)?.code;
+  return code === 'EAI_AGAIN' || code === 'ETIMEOUT';
+}
+
 async function attemptOnce(url: string, ctx: NetContext, accept: string): Promise<Attempt> {
   let outcome: FetchOutcome;
   try {
     outcome = await fetchOnce(url, ctx, accept, true);
   } catch (err) {
-    if (err instanceof UnsafeUrlError || err instanceof PermanentFetchError) throw err;
+    if (err instanceof PermanentFetchError) throw err;
+    if (err instanceof UnsafeUrlError && !isTemporaryLookupError(err)) throw err;
     return { kind: 'retry', error: err instanceof Error ? err : new Error(String(err)) };
   }
 
@@ -519,7 +530,7 @@ async function attemptOnce(url: string, ctx: NetContext, accept: string): Promis
 }
 
 /**
- * safeFetch with retries. Network errors, timeouts, 429 and 5xx are retried, up to
+ * safeFetch with retries. Network errors (also of the name server), timeouts, 429 and 5xx are retried, up to
  * `ctx.maxRetries` attempts in all, waiting `attempt * ctx.retryBaseDelayMs` between them
  * (or Retry-After, at most 20 s, for 429). Unsafe URLs, too many redirects, oversize bodies and
  * other non-2xx statuses fail at once. A non-2xx response is thrown as Error "HTTP <status>".

@@ -230,7 +230,7 @@ describe('parseMarkdownClaims: several sources on one line', () => {
 
 describe('parseMarkdownClaims: hostile input', () => {
   // Each of these took from 30 seconds to several minutes when a regular expression was quadratic.
-  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ', '"a\n', 'a\n', '\u201Ca b\n', '"long quoted text"\n', 'unlike the page ', '"a long quote" is also https://a ']) {
+  for (const unit of ['[', '![', '.', '"a" ', '" ', '.[1] ', '.(', '([1]', '\u201C', '[a](', 'https://a ', '"a\n', 'a\n', '\u201Ca b\n', '"long quoted text"\n', 'unlike the page ', '"a long quote" is also https://a ', '- ```\n', '<a ', '<a b="', '<a b="c" ', '<a href="https://a/">x', '[1] https://a "', '[a]: "long quoted text" https://a\n', 'https://a\n"long quoted text"\n', 'a. [b](https://a) ', 'Jan. 5 ']) {
     it(`reads 100,000 characters of ${JSON.stringify(unit)} quickly`, () => {
       const started = performance.now();
       parseMarkdownClaims(`https://a.example/ https://b.example/ ${unit.repeat(100_000 / unit.length)}`);
@@ -492,5 +492,137 @@ describe('parseMarkdownClaims: wrapped lines', () => {
       ['He said "hello and left', 'https://a.example/'],
       ['a second long quote', 'https://b.example/']
     ]);
+  });
+});
+
+describe('parseMarkdownClaims: nothing is dropped or mixed up', () => {
+  const A = 'https://a.example/x';
+  const B = 'https://b.example/y';
+  const C = 'https://c.example/z';
+  const Q1 = 'the tower was built in 1889';
+  const Q2 = 'the bridge opened in 1932';
+  const Q3 = 'the harbour froze over twice';
+  const pairs = (text: string) => parseMarkdownClaims(text).map((c) => [c.quote ?? c.claim, c.sourceUrl]);
+  const ONE = [[Q1, A]];
+  const TWO = [...ONE, [Q2, B]];
+  const THREE = [...TWO, [Q3, C]];
+
+  it('goes on after a code block that starts on the line of a list marker', () => {
+    for (const [open, close] of [['1. ```bash', '   ```'], ['- ~~~', '  ~~~'], ['2) - ```', '     ```']]) {
+      assert.deepEqual(pairs(`Page A says "${Q1}" (${A}).\n\n${open}\n   say "npm install now"\n${close}\n3. Page B says "${Q2}" (${B}).`), TWO, open);
+    }
+  });
+
+  it('does not let a list item with a fence that never closes hide the text after it', () => {
+    assert.deepEqual(pairs(`- \`\`\`\n  npm install\n\nPage A says "${Q1}" (${A}).`).at(-1), ONE[0]);
+  });
+
+  it('keeps a quote without a source apart from the claim on the next line', () => {
+    assert.deepEqual(pairs(`The mayor said "${Q1}"\nThe bridge is 900 metres long ([B](${B})).`), [
+      [Q1, undefined],
+      ['The bridge is 900 metres long (B).', B]
+    ]);
+    assert.deepEqual(pairs(`The mayor said "${Q1}"\nThe minister said "${Q2}" ([B](${B}))`), [[Q1, undefined], [Q2, B]]);
+  });
+
+  it('still takes the next line for the source when it tells who said the quote', () => {
+    for (const line of [
+      `\u2014 Winston Churchill, 1940 ([source](${A}))`,
+      `Source: Annual Report 2020 ([link](${A}))`,
+      `(Smith et al., 2019, [link](${A}))`,
+      `12 May 2020, [The Herald](${A})`,
+      `Winston Churchill, speech to the House of Commons, 4 June 1940 [1]`,
+      `Winston Churchill, speech to the House of Commons, 4 June 1940 [1].`,
+      `Emmanuel Macron, 12 janvier 2020 ([Le Monde](${A}))`,
+      `Barack Obama, inaugural address, January 20, 2009 ([source](${A})).`,
+      `Mayor Smith told reporters in 2019 ([Herald](${A}))`,
+      `Quoted from Hansard, volume 361, column 796: ${A}`,
+      `Section 3 of the terms of service [1]`,
+      `\u0648\u0646\u0633\u062A\u0648\u0646 \u062A\u0634\u0631\u0634\u0644\u060C \u062E\u0637\u0627\u0628 \u0623\u0645\u0627\u0645 \u0645\u062C\u0644\u0633 \u0627\u0644\u0639\u0645\u0648\u0645\u060C 1940 [1]`
+    ]) {
+      assert.deepEqual(pairs(`"${Q1}"\n${line}\n\n[1]: ${A}`), ONE, line);
+    }
+    assert.deepEqual(pairs(`"${Q1}"\nJane Doe, "${Q3}", Reuters, 2020 [1]\n\n[1]: ${A}`), [[Q1, A], [Q3, A]]);
+    assert.deepEqual(pairs(`Macron said "${Q1}"\nLe Monde, 12 janvier 2020 ([lien](${A}))`), ONE);
+  });
+
+  it('keeps a sentence with its own claim apart from the quote above it', () => {
+    for (const line of ['Construction began in 1887 [1].', 'In 1887, construction began in Paris [1].', 'The bridge is 900 metres long [1]', `Minister Smith said "${Q2}" [1].`, `According to Smith, "${Q2}" [1]`]) {
+      for (const quote of [`"${Q1}"`, `The mayor said "${Q1}"`]) {
+        assert.deepEqual(pairs(`${quote}\n${line}\n\n[1]: ${B}`).map((c) => c[1]), [undefined, B], `${quote} ${line}`);
+      }
+    }
+  });
+
+  it('checks a quote that stands on the line of a reference definition', () => {
+    assert.deepEqual(pairs(`Page A says "${Q1}" [1].\n\nSources:\n[1] ${A}\n[2] ${B} \u2014 "${Q2}"`), TWO);
+    assert.deepEqual(pairs(`Page A says "${Q1}" [1].\n\n[1]: ${A}\n[2]: ${B} - "${Q2}"`), TWO);
+    assert.deepEqual(pairs(`[Update]: The city now says "${Q2}" ([B](${B})).`), [[Q2, B]]);
+  });
+
+  it('does not take the title of a definition for a quote', () => {
+    assert.deepEqual(pairs(`Page A says "${Q1}" [1].\n\n[1]: ${A} "The history of the tower"`), ONE);
+    assert.deepEqual(pairs(`Page A says "${Q1}" [Smith 2020].\n\n[Smith 2020]: Smith, J. "A history of the tower." ${A}`), ONE);
+  });
+
+  it('gives each sentence the named link behind it, also when the next sentence is on the same line', () => {
+    assert.deepEqual(pairs(`The guide says "${Q1}" and more. [Guide](${A}) The city says "${Q2}" too. [City](${B}) The port says "${Q3}" since then. [Port](${C})`), THREE);
+    assert.deepEqual(pairs(`The guide says "${Q1}." [Guide](${A}) The city says "${Q2}." [City](${B})`), [[`${Q1}.`, A], [`${Q2}.`, B]]);
+    assert.deepEqual(pairs(`[Apple](${A}) CEO Tim Cook said "${Q1}". [Google](${B}) CEO Pichai said "${Q2}". [BBC](${C}) News said "${Q3}".`), THREE);
+  });
+
+  it('does not cut a sentence after a month, a title or a German date', () => {
+    for (const text of [
+      `[A](${A}) wrote on Jan. 5 that "${Q1}", while [B](${B}) wrote that "${Q2}".`,
+      `According to [A](${A}), Sen. Warren said "${Q1}", but [B](${B}) writes "${Q2}".`,
+      `Laut [A](${A}) hie\u00DF es am 3. Mai \u201E${Q1}\u201C, w\u00E4hrend [B](${B}) schreibt: \u201E${Q2}\u201C.`,
+      `Seg\u00FAn [A](${A}), el Sr. L\u00F3pez dijo \u00AB${Q1}\u00BB, mientras que [B](${B}) escribe \u00AB${Q2}\u00BB.`
+    ]) {
+      assert.deepEqual(pairs(text), TWO, text);
+    }
+  });
+
+  it('finds the source on the line above the quote', () => {
+    assert.deepEqual(pairs(`According to [the guide](${A}):\n"${Q1}"`), ONE);
+    assert.deepEqual(pairs(`${A}\n"${Q1}"\n\n${B}\n"${Q2}"`), TWO);
+    assert.deepEqual(pairs(`**[Guide](${A})**\n"${Q1}"\n**[City](${B})**\n"${Q2}"`), TWO);
+  });
+
+  it('does not give a quote the source that belongs to the line above it', () => {
+    assert.deepEqual(pairs(`The bridge is 300 metres long.\n${A}\nThe mayor said "${Q2}"`), [
+      ['The bridge is 300 metres long.', A],
+      [Q2, undefined]
+    ]);
+  });
+
+  it('does not read the attributes of HTML tags as quotes', () => {
+    assert.deepEqual(
+      pairs(`<p align="center">\n  <img src="https://img.example/logo.png" alt="The project logo" width="200">\n</p>\n\nThe guide says "${Q1}" (<a href="${A}" target="_blank" rel="noopener noreferrer">guide</a>).`),
+      ONE
+    );
+    assert.deepEqual(pairs(`<blockquote cite="${A}">\n"${Q1}"\n</blockquote>`), ONE);
+    assert.deepEqual(pairs(`<Quote text="${Q1}" /> ${A}`), ONE);
+  });
+
+  it('reads HTML links like Markdown links', () => {
+    assert.deepEqual(pairs(`<a href="${A}">The Guide</a>: "${Q1}". <a href="${B}">City Museum</a>: "${Q2}".`), TWO);
+    assert.deepEqual(pairs(`[The Guide](${A}): "${Q1}". [City Museum](${B}): "${Q2}".`), TWO);
+    assert.deepEqual(pairs(`The page says "${Q1}" (<a href="${A}" class="x">the\nguide</a>).`), ONE);
+    assert.deepEqual(pairs(`The page says "${Q1}" (<a href="https://a.example/Moore's_law" class="x">law</a>).`), [[Q1, "https://a.example/Moore's_law"]]);
+  });
+
+  it('does not drop a quote in a tag that is made for citations', () => {
+    assert.deepEqual(pairs(`<citation url="${A}" quote="${Q1}"/>`), ONE);
+    assert.deepEqual(pairs(`<quote source="${A}">${Q1}</quote>`).map((c) => c[1]), [A]);
+    assert.deepEqual(pairs(`"${Q1}" <source url="${A}"/>`), ONE);
+  });
+
+  it('gives the second of two sources in a row to what the first one belongs to', () => {
+    assert.deepEqual(pairs(`The page says "${Q1}".\nSources:\n- ${A}\n- ${B}\nThe mayor said "${Q2}"`).at(-1), [Q2, undefined]);
+  });
+
+  it('keeps links that start their sentence with it, also after an introduction and before a last link', () => {
+    assert.deepEqual(pairs(`Three groups spoke. [Apple](${A}) CEO said "${Q1}". [Google](${B}) CEO said "${Q2}". [Read more](${C})`).slice(0, 2), TWO);
+    assert.deepEqual(pairs(`The guide says "${Q1}". [Guide](${A}) The city is old. [City](${B}) The port says "${Q3}". [Port](${C})`), [ONE[0], ['The city is old. City', B], [Q3, C]]);
   });
 });

@@ -1,4 +1,4 @@
-import { NAMED_ENTITIES } from './entities.js';
+import { decodeEntities } from './entities.js';
 import { stripMarkup } from './markup.js';
 
 export const DEFAULT_RISKY_WORDS = [
@@ -59,6 +59,28 @@ const OPTIONAL_MARKS_RX = /[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\uF
 const ARABIC_ALEF_RX = /[\u0622\u0623\u0625\u0671]/g;
 const ARABIC_NUMERAL_RX = /[\u0660-\u0669\u06F0-\u06F9\u066A-\u066C]/g;
 
+// \u2122 and \u2120, which NFKC would join to the word as letters, and the same typed after a small letter,
+// as in LegoTM. TM also counts after three capitals: BOTOXTM, but not LSTM or 5ATM.
+const TRADEMARK_RX = /[\u2120\u2122]|(?:(?<=\p{Ll})[TS]M|(?<=\p{Lu}{3})TM)(?![\p{L}\p{N}])/gu;
+// The letters that Ukrainian, Uzbek and Hawaiian use as an apostrophe.
+const APOSTROPHE_LETTER_RX = /[\u02BB\u02BC]/g;
+// A stress mark on a Cyrillic vowel, as in the first sentence of a Wikipedia article. The letters
+// \u0453, \u045C, \u0450 and \u045D are one character after NFKC and stay.
+const STRESS_MARK_RX = /(?<=\p{Script=Cyrillic})[\u0300\u0301]/gu;
+// The zeros of other scripts with digits of their own: Devanagari, Bengali, Gurmukhi, Gujarati, Odia,
+// Tamil, Telugu, Kannada, Malayalam, Thai, Lao, Tibetan, Burmese and Khmer. 1 to 9 follow the zero.
+const OTHER_DIGITS = new Map(
+  [...'\u0966\u09E6\u0A66\u0AE6\u0B66\u0BE6\u0C66\u0CE6\u0D66\u0E50\u0ED0\u0F20\u1040\u17E0'].flatMap((zero) =>
+    Array.from({ length: 10 }, (_, i): [string, string] => [String.fromCharCode(zero.charCodeAt(0) + i), String(i)])
+  )
+);
+const OTHER_DIGIT_RX = /(?![0-9])\p{Nd}/gu;
+// A raised point between two numbers is a decimal point, as medical journals print it: 1\u00B75. It is
+// not one in 1\u00B72\u00B73 and in 5\u00B710^6.
+const RAISED_POINT_RX = /(?<=(?<![\d.\u00B7])\d{1,3})\u00B7(?!10\^)(?=\d+(?!\d|[.\u00B7]\d))/g;
+// An Arabic comma inside one number: 1\u060C200 or 1\u060C5, and not 1\u060C2\u060C3.
+const ARABIC_COMMA_NUMBER_RX = /(?<!\d|\d\u060C)\d{1,3}(?:(?:\u060C\d{3})+|\u060C\d{1,2})(?!\d|\u060C\d)/g;
+
 // Scripts that are written without spaces: a word there has no visible boundary.
 const UNSPACED_LETTER =
   '(?=\\p{L})[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}]';
@@ -81,9 +103,21 @@ const SPACED_GROUP_MARK = '_';
 
 // The ">" marks of a quoted Markdown or plain text line, which are not "greater than".
 const LINE_QUOTE_MARKS_RX = /^[ \t]*>[ \t>]*/gm;
-const SUPERSCRIPT_RX = /(?<=\d)(?=[\u00B2\u00B3\u00B9\u2070\u2074-\u2079\u207B])/g;
+const SUPERSCRIPT_RX = /(?<=\p{Nd})(?=[\u00B2\u00B3\u00B9\u2070\u2074-\u2079\u207B])/gu;
 // ".5" is 0.5 and not 5.
 const LEADING_POINT_RX = /(?<=^|[\s\u2212\u00B1\p{Sc}([{<>=\u2264\u2265\u2260~"'\u201C\u00AB*])\.(?=\d)/gu;
+
+// The fractions that also exist as one character, so that \u00BD and 1/2 are the same. Other numbers
+// around a slash, as in 24/7, 9/11, 3/5/2019 or ERK1/2, are two words.
+const FRACTION_RX = new RegExp(
+  `(?<!(?!${UNSPACED_LETTER})[\\p{L}\\p{N}]|\\d[.,]|/\\s?)` +
+    '(?:1\\s?/\\s?(?:[2-9]|10)|2\\s?/\\s?[35]|3\\s?/\\s?[458]|4\\s?/\\s?5|5\\s?/\\s?[68]|7\\s?/\\s?8)(?!\\d|[.,]\\d|\\s?/)',
+  'gu'
+);
+/** Stands between the two numbers of a fraction: 1/2. */
+const FRACTION_MARK = '\u2044';
+// 2\u00BD is 2 and 1/2, and not 21/2.
+const VULGAR_FRACTION_RX = /(?<=\p{Nd})(?=[\u00BC-\u00BE\u2150-\u215F\u2189])/gu;
 
 // Characters that are typed for a minus sign: hyphens, figure dash, en dash and the real one.
 const DASH = '[\\u002D\\u2010\\u2012\\u2013\\u2212]';
@@ -103,19 +137,36 @@ const SIGN_RX = new RegExp(
   'gu'
 );
 
+// A line that starts with "> 65", which can also be "greater than", as in a table cell.
+const COMPARED_LINE_RX = new RegExp(`^\\s*> ?${CURRENCY}[\\u002D\\u2212\\u00B1]?[.,]?\\d`, 'u');
+// Turkish writes the percent sign first: %50, or % 50. It belongs to the number after it, unless there
+// is a number before it, as in "5 % 50", or the number has a sign of its own, as in "ABV % 4.8%".
+const PERCENT_FIRST_RX =
+  /(?<![\p{L}\p{N}%])(?:%|(?<!\d )% )([\u2212\u00B1]?\d(?:[\d.,_]*\d)?)(?![.,_\u2044]*\d|(?:;\d[\d.,_]*)? ?%(?!\d))/gu;
+// The end of a word or a number, also with Markdown or LaTeX marks after it.
+const WORD_END = '[\\p{L}\\p{N}\\p{M}][*`$]*';
+// The "+" of BB+, HER2+, C++ or 100+, also with a space before it, because pages write CD4<sup>+</sup>
+// in both ways. Not the one before a number (+5, n+1, 2+1/2), at the start of a word (+foo) or in "+/-".
+const PLUS =
+  `(?=\\+)(?:(?<=${WORD_END})(?!\\+[\\p{Sc}.]?\\d)|(?<=${WORD_END}\\s+)(?!\\++(?:\\p{L}|\\s*(?:[\\p{Sc}.]\\s*)?\\d)))` +
+  `\\++(?!\\+|\\/ ?${DASH})`;
+
 const TOKEN_RX = new RegExp(
   [
     // One letter of a script without spaces.
     `${UNSPACED_LETTER}\\p{M}*`,
     // A word or a number. 3.5, 10^6, -5 and \u00B15 are one token.
-    `(?:[\\u2212\\u00B1](?=\\d))?(?:(?!${UNSPACED_LETTER})[\\p{L}\\p{N}]\\p{M}*|(?<=\\d)[.,${SPACED_GROUP_MARK}](?=\\d)|(?<=\\d)\\^(?=\\u2212?\\d)|(?<=\\d\\^)\\u2212(?=\\d))+`,
+    `(?:[\\u2212\\u00B1](?=\\d))?(?:(?!${UNSPACED_LETTER})[\\p{L}\\p{N}]\\p{M}*|(?<=\\d)[.,${SPACED_GROUP_MARK}${FRACTION_MARK}](?=\\d)|(?<=\\d)\\^(?=\\u2212?\\d)|(?<=\\d\\^)\\u2212(?=\\d))+`,
     // Signs that change what a number says: 5%, $5, 5 €, < 5.
     '(?<=\\d ?)%',
     '\\p{Sc}(?= ?[\\u2212\\u00B1]?\\d)|(?<=\\d ?)(?!\\$)\\p{Sc}',
-    `(?<![-=])[<>\\u2264\\u2265\\u2260](?= ?${CURRENCY}[\\u2212\\u00B1]?\\d)`
+    `(?<![-=])[<>\\u2264\\u2265\\u2260](?= ?${CURRENCY}[\\u2212\\u00B1]?\\d)`,
+    PLUS
   ].join('|'),
   'gu'
 );
+// Abstracts on PubMed write CD4(+) for CD4 with a raised plus.
+const BRACKETED_PLUS_RX = /(?<=[\p{L}\p{N}])\(\+\)/gu;
 
 // Sorting one long run of combining marks takes quadratic time in normalize(), so a run is cut at 30
 // marks, the limit of the Unicode stream-safe text format. The two halfwidth katakana voicing marks
@@ -123,7 +174,7 @@ const TOKEN_RX = new RegExp(
 const LONG_MARK_RUN_RX = /([\p{M}\uFF9E\uFF9F]{30})[\p{M}\uFF9E\uFF9F]+/gu;
 
 function toNfkc(text: string): string {
-  return text.replace(LONG_MARK_RUN_RX, '$1').normalize('NFKC');
+  return text.replace(LONG_MARK_RUN_RX, '$1').replace(VULGAR_FRACTION_RX, ' ').normalize('NFKC');
 }
 
 /** Maps Arabic-Indic and Extended Arabic-Indic digits to 0-9, and the Arabic percent, decimal and thousands signs to % . , */
@@ -166,11 +217,34 @@ function markSigns(text: string): string {
   );
 }
 
+/**
+ * Removes the ">" marks of quoted lines. When all lines next to each other that start with ">" go on
+ * with a number, as in "> 65 years", the mark is "greater than" and stays.
+ */
+function dropLineQuoteMarks(text: string): string {
+  const lines = text.split('\n');
+  for (let at = 0, end = 0; at < lines.length; at = end + 1) {
+    end = at;
+    while (/^\s*>/.test(lines[end] ?? '')) end += 1;
+    if (lines.slice(at, end).every((line) => COMPARED_LINE_RX.test(line))) continue;
+    for (let i = at; i < end; i += 1) lines[i] = (lines[i] ?? '').replace(LINE_QUOTE_MARKS_RX, ' ');
+  }
+  return lines.join('\n');
+}
+
 function foldArabic(text: string, exact: boolean): string {
   const folded = text.replace(ARABIC_MARKS_RX, '').replace(ARABIC_ALEF_RX, '\u0627');
   return mapArabicNumerals(
     exact ? folded : folded.replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
   );
+}
+
+/** Writes the digits of every script as 0-9 and the signs inside a number as "." and ",". */
+function foldNumbers(text: string): string {
+  return text
+    .replace(OTHER_DIGIT_RX, (digit) => OTHER_DIGITS.get(digit) ?? digit)
+    .replace(RAISED_POINT_RX, '.')
+    .replace(ARABIC_COMMA_NUMBER_RX, (number) => number.replace(/\u060C/g, ','));
 }
 
 /**
@@ -181,21 +255,34 @@ function foldArabic(text: string, exact: boolean): string {
  * can also be two numbers.
  */
 export function normalizeForMatch(text: string, options: MatchOptions = {}): string {
-  const typeset = String(text ?? '').replace(TYPESET_GROUPS_RX, (digits) => digits.replace(/\s/g, ''));
-  const prepared = toNfkc(typeset.replace(SUPERSCRIPT_RX, '^'))
+  const typeset = String(text ?? '')
+    .replace(TYPESET_GROUPS_RX, (digits) => digits.replace(/\s/g, ''))
+    .replace(VULGAR_FRACTION_RX, SPACED_GROUP_MARK);
+  const prepared = toNfkc(typeset.replace(SUPERSCRIPT_RX, '^').replace(TRADEMARK_RX, ' '))
     .toLowerCase()
+    // The small form of the Turkish \u0130 is an i with a second dot.
+    .replace(/i\u0307/g, 'i')
+    .replace(STRESS_MARK_RX, '')
+    .replace(APOSTROPHE_LETTER_RX, "'")
     .replace(INVISIBLE_RX, '')
     .replace(OPTIONAL_MARKS_RX, '')
+    // LaTeX and Markdown write 5\% and \$5.
+    .replace(/\\(?=[%$])/g, '')
     .replace(EDITED_LETTER_RX, '$1')
     .replace(options.bracketedFigures ? SURE_MARKER_RX : CITATION_MARKER_RX, ' ');
-  const lines = foldArabic(prepared, options.exactArabic ?? false).replace(LINE_QUOTE_MARKS_RX, ' ');
+  const folded = foldNumbers(foldArabic(prepared, options.exactArabic ?? false));
+  const lines = dropLineQuoteMarks(folded.replace(/>=/g, '\u2265').replace(/<=/g, '\u2264'));
   const tokens = markSigns(lines)
+    .replace(BRACKETED_PLUS_RX, '+')
     .replace(LEADING_POINT_RX, '0.')
     .replace(DIGIT_GROUPS_RX, (digits) => digits.replace(/\D/g, ''))
-    .replace(/_/g, ' ')
+    .replace(/(?<!\d)_|_(?!\d+\u2044)/g, ' ')
     .replace(SPACED_GROUPS_RX, (digits) => digits.replace(/ /g, SPACED_GROUP_MARK))
+    .replace(/[\u2044\u2215]/g, '/')
+    .replace(FRACTION_RX, (fraction) => fraction.replace(/\s?\/\s?/, FRACTION_MARK))
+    .replace(PERCENT_FIRST_RX, '$1%')
     .match(TOKEN_RX);
-  return (tokens ?? []).join(' ').replace(/\u2212/g, '-');
+  return (tokens ?? []).join(' ').replace(/\u2212/g, '-').replaceAll(FRACTION_MARK, '/');
 }
 
 function escapeRegExp(text: string): string {
@@ -203,24 +290,45 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Returns a function that finds the next place of a quote in a page from an index on: where the
- * space before it is and where the space after it is. A quote with "3 200" is also found where the
+ * Calls `visit` with each place of a text in a page, in ascending order, until it returns true. This is
+ * the algorithm of Knuth, Morris and Pratt, because indexOf can take minutes when the text and the page
+ * repeat themselves.
+ */
+function visitPlaces(page: string, text: string, visit: (at: number) => boolean): boolean {
+  // How much of the start of the text is also at the end of its first i characters.
+  const borders = new Int32Array(text.length + 1).fill(-1, 0, 1);
+  const step = (matched: number, code: number): number => {
+    let length = matched;
+    while (length >= 0 && text.charCodeAt(length) !== code) length = borders[length] as number;
+    return length + 1;
+  };
+  for (let i = 0; i < text.length; i += 1) borders[i + 1] = step(borders[i] as number, text.charCodeAt(i));
+
+  // The first characters are found with indexOf, which is faster on ordinary pages.
+  const opening = text.slice(0, 32);
+  for (let i = 0, matched = 0; i < page.length; i += 1) {
+    if (matched === 0) {
+      i = page.indexOf(opening, i);
+      if (i === -1) return false;
+    }
+    matched = step(matched, page.charCodeAt(i));
+    if (matched < text.length) continue;
+    if (visit(i + 1 - matched)) return true;
+    matched = borders[matched] as number;
+  }
+  return false;
+}
+
+/**
+ * The page with 3200 written as 3_200 when the quote has "3 200", so that this is also found where the
  * page has 3200. A quote with 3200 is not found where the page has "3 200", which can be two numbers.
  */
-function finderOf(page: string, quote: string): (from: number) => [start: number, end: number] | undefined {
-  const needle = ` ${quote} `;
-  if (!quote.includes(SPACED_GROUP_MARK)) {
-    return (from) => {
-      const at = page.indexOf(needle, from);
-      return at === -1 ? undefined : [at, at + needle.length - 1];
-    };
+function spacedLike(page: string, quotes: string[]): string {
+  const spaced = new Map<string, string>();
+  for (const [number] of quotes.join(' ').matchAll(/(?<= |^)[^ ]*_[^ ]*/g)) {
+    spaced.set(number.replaceAll(SPACED_GROUP_MARK, ''), number);
   }
-  const pattern = new RegExp(escapeRegExp(needle).replaceAll(SPACED_GROUP_MARK, `${SPACED_GROUP_MARK}?`), 'g');
-  return (from) => {
-    pattern.lastIndex = from;
-    const match = pattern.exec(page);
-    return match ? [match.index, match.index + match[0].length - 1] : undefined;
-  };
+  return spaced.size === 0 ? page : page.replace(/[^ ]+/g, (word) => spaced.get(word) ?? word);
 }
 
 /**
@@ -228,8 +336,7 @@ function finderOf(page: string, quote: string): (from: number) => [start: number
  * Both arguments must already be outputs of normalizeForMatch.
  */
 export function containsQuote(normalizedPage: string, normalizedQuote: string): boolean {
-  if (!normalizedQuote) return false;
-  return finderOf(` ${normalizedPage} `, normalizedQuote)(0) !== undefined;
+  return containsQuoteParts(normalizedPage, [normalizedQuote], 0);
 }
 
 // "...", "…", ". . .", and the same in square or round brackets.
@@ -249,28 +356,40 @@ export function splitAtOmissions(quote: string): string[] {
  */
 export function containsQuoteParts(normalizedPage: string, normalizedParts: string[], maxGap: number): boolean {
   if (normalizedParts.length === 0 || normalizedParts.some((part) => !part)) return false;
-  const page = ` ${normalizedPage} `;
+  // The page as it is comes first, because a quote can have both "3 200" and 3200.
+  const spaced = spacedLike(normalizedPage, normalizedParts);
+  return (
+    hasParts(` ${normalizedPage} `, normalizedParts, maxGap) ||
+    (spaced !== normalizedPage && hasParts(` ${spaced} `, normalizedParts, maxGap))
+  );
+}
 
+function hasParts(marked: string, markedParts: string[], maxGap: number): boolean {
+  // 2_1/2 is found as 2 1/2, but a quote does not start or end inside it.
+  const [page = '', ...normalizedParts] = [marked, ...markedParts].map((text) => text.replace(/_(?=\d+\/)/g, ' '));
   // Ends of the places where the parts so far were found in order, in ascending order.
   let ends: number[] | undefined;
-  for (const part of normalizedParts) {
+  for (const [index, part] of normalizedParts.entries()) {
+    const isLast = index === normalizedParts.length - 1;
+    const before = ends;
     const found: number[] = [];
     let e = 0;
-    const find = finderOf(page, part);
-    for (let place = find(0); place; place = find(place[0] + 1)) {
-      const [at, end] = place;
-      if (ends) {
+    const done = visitPlaces(page, ` ${part} `, (at) => {
+      if (marked[at] !== ' ' || marked[at + part.length + 1] !== ' ') return false;
+      if (before) {
         // The nearest earlier end leaves the smallest gap.
-        while (e + 1 < ends.length && (ends[e + 1] as number) <= at) e += 1;
-        const gap = at - (ends[e] ?? Infinity);
-        if (!(gap >= 0 && gap <= maxGap)) continue;
+        while (e + 1 < before.length && (before[e + 1] as number) <= at) e += 1;
+        const gap = at - (before[e] ?? Infinity);
+        if (!(gap >= 0 && gap <= maxGap)) return false;
       }
-      found.push(end);
-    }
+      if (!isLast) found.push(at + part.length + 1);
+      return isLast;
+    });
+    if (done) return true;
     if (found.length === 0) return false;
     ends = found;
   }
-  return true;
+  return false;
 }
 
 // A run of Markdown emphasis or code marks, with the characters around it.
@@ -306,28 +425,6 @@ export function normalizeSpaces(input: string): string {
     .trim();
 }
 
-const ENTITY_RX = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g;
-
-// What &#128; to &#159; mean: browsers read these numbers as windows-1252, so &#156; is "œ".
-const C1_AS_WINDOWS_1252 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
-
-function decodeEntity(
-  match: string,
-  decimal: string | undefined,
-  hex: string | undefined,
-  name: string | undefined
-): string {
-  if (name !== undefined) {
-    return NAMED_ENTITIES.get(name) ?? NAMED_ENTITIES.get(name.toLowerCase()) ?? match;
-  }
-  const code = decimal !== undefined ? Number.parseInt(decimal, 10) : Number.parseInt(hex ?? '', 16);
-  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-    return '\uFFFD';
-  }
-  if (code >= 0x80 && code <= 0x9f) return C1_AS_WINDOWS_1252.charAt(code - 0x80);
-  return String.fromCodePoint(code);
-}
-
 const PLAIN_SPACES_RX = new RegExp(
   `(?!(?<=${DIGIT})${NUMBER_SPACE}${DIGIT}{3}(?!${DIGIT}))[^\\S\\n]+`,
   'gu'
@@ -335,14 +432,14 @@ const PLAIN_SPACES_RX = new RegExp(
 
 /**
  * Readable text of an HTML page. Drops the head, comments, scripts, styles, templates, SVG
- * and footnote markers, turns block elements into line breaks and decodes entities.
+ * and footnote markers, turns block elements into line breaks and decodes entities. The readings that
+ * Japanese pages print above words (<ruby>) are left out, unless `rubyReadings` is set.
  */
-export function htmlToPlainText(html: string): string {
+export function htmlToPlainText(html: string, options: { rubyReadings?: boolean } = {}): string {
   return (
-    stripMarkup(String(html || ''))
-      // Entities are decoded in one pass after the tags are gone, so "&amp;lt;" stays "&lt;"
-      // and a decoded "<" is never read as markup.
-      .replace(ENTITY_RX, decodeEntity)
+    // Entities are decoded in one pass after the tags are gone, so "&amp;lt;" stays "&lt;"
+    // and a decoded "<" is never read as markup.
+    decodeEntities(stripMarkup(String(html || ''), options.rubyReadings))
       .replace(/\r\n?/g, '\n')
       // A no-break or thin space inside a number stays: it says that the groups belong together.
       .replace(PLAIN_SPACES_RX, ' ')

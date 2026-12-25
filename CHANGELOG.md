@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Wrong quotes that were verified:
+
+- `>=` and `<=` count, and so does a `>` at the start of a line that is a comparison ("> 65 years"). "Python >= 3.8" was verified on a page that says "<= 3.8".
+- The `+` after a word or a number counts: `BB+` was verified on `BB-`, and `HER2+` on `HER2-`.
+- Fractions are one number: "2 million" was verified on "½ million", and `2½` was read as `21/2`.
+- `%50`, `1·5`, `1،200` and the digits of Hindi, Bengali, Thai and other scripts are read as numbers and no longer cut in two.
+- The comments that React writes inside a sentence (`-<!-- -->5<!-- -->%`) leave no gap. "5%" was verified on a page that shows "-5%".
+- An exponent is found inside other tags and in MathML, so 10<sup>6</sup> never reads as 106.
+- A code block that starts on the line of a list marker no longer hides the text after it, and a quote on the line of a source list (`[2] https://... — "..."`) is checked.
+- A quote without a source no longer takes the one of the claim on the next line.
+- An entry of a domain list that holds two domains (`a.example,b.example`) or quotation marks is an error. It matched nothing, so a blocklist blocked nothing. A no-break space before a source URL no longer gets it past the lists.
+
+True quotes that were rejected:
+
+- Pages with ranges of footnote links (1–3), formulas from LaTeX, readings above Japanese words (`<ruby>`), entities without a semicolon (`&nbsp`), and old block elements such as `<center>`.
+- Quotes that write `™`, the Ukrainian apostrophe, the Turkish `İ` or a Cyrillic stress mark in another way than the page.
+- `One. [Guide](a) Two. [City](b)` gives each sentence the link behind it, a source on the line above its quote is found, and a line is not cut after "Jan. 5", "Sen. Warren" or "3. Mai".
+- The attributes of HTML tags (`alt="..."`) are not read as quotes.
+- With `allowOmissions`, a quote whose dots are on the page is found as it stands.
+- A redirect to an address with Arabic or other letters is followed like in a browser, and a name server that does not answer is asked again.
+
+Other changes:
+
+- A page of 3 MB with many `<sup>` could keep the process busy for 39 seconds, and a repetitive quote on a repetitive page for longer. Both take less than a second.
+- Links to several sections of one page read it once.
+- The GitHub Action builds itself when the workflow sets `NODE_ENV=production`.
+
 ## 0.1.0 (2026-12-24)
 
 First release, on npm as `@seifeddineamireche/sanad`.
